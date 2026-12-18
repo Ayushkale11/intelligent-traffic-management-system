@@ -1,19 +1,53 @@
 import { useEffect, useState } from "react";
 import { useRecoilState, useSetRecoilState } from "recoil";
-import { fileState, recipientPhoneState } from "../atoms/processedVideo";
+import {
+  approachState,
+  fileState,
+  junctionIdState,
+  recipientPhoneState,
+  signalModeState,
+  stopLineState,
+} from "../atoms/processedVideo";
 import { Link, useNavigate } from "react-router-dom";
 
 const VideoPlayer = () => {
   const [selectedVideo, setSelectedVideo] = useState(null);
   const [hasFile, setHasFile] = useState(false);
   const [error, setError] = useState("");
+  const [liveSignalInfo, setLiveSignalInfo] = useState(null);
   const setFile = useSetRecoilState(fileState);
   const [recipientPhone, setRecipientPhone] = useRecoilState(recipientPhoneState);
+  const [junctionId, setJunctionId] = useRecoilState(junctionIdState);
+  const [signalMode, setSignalMode] = useRecoilState(signalModeState);
+  const [approach, setApproach] = useRecoilState(approachState);
+  const [line, setLine] = useRecoilState(stopLineState);
   const navigate = useNavigate();
 
   useEffect(() => {
     setFile(null);
   }, [setFile]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const fetchLiveSignal = async () => {
+      try {
+        const res = await fetch(
+          `http://127.0.0.1:5000/signal-state/${encodeURIComponent(junctionId)}?approach=${encodeURIComponent(approach)}`
+        );
+        if (!cancelled && res.ok) {
+          setLiveSignalInfo(await res.json());
+        }
+      } catch {
+        if (!cancelled) setLiveSignalInfo(null);
+      }
+    };
+    fetchLiveSignal();
+    const timer = setInterval(fetchLiveSignal, 2500);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [junctionId, approach]);
 
   useEffect(() => {
     return () => {
@@ -84,12 +118,82 @@ const VideoPlayer = () => {
 
         <input id="video-upload" type="file" accept="video/*" onChange={handleVideoChange} className="hidden" />
         {error && <p className="text-red-600 font-medium mt-3">{error}</p>}
+        <div className="mt-4 w-4/6 max-w-3xl grid grid-cols-1 md:grid-cols-3 gap-3">
+          <div className="flex flex-col">
+            <label className="text-xs font-semibold text-slate-600 mb-1">Junction</label>
+            <select
+              value={junctionId}
+              onChange={(e) => setJunctionId(e.target.value)}
+              className="border rounded px-3 py-2 text-sm bg-white"
+            >
+              <option value="J0">J0 (Corridor Start)</option>
+              <option value="J1">J1</option>
+              <option value="J2">J2</option>
+              <option value="J3">J3</option>
+              <option value="J4">J4</option>
+            </select>
+          </div>
+          <div className="flex flex-col">
+            <label className="text-xs font-semibold text-slate-600 mb-1">Camera Approach</label>
+            <select
+              value={approach}
+              onChange={(e) => setApproach(e.target.value)}
+              className="border rounded px-3 py-2 text-sm bg-white"
+            >
+              <option value="N">North (N)</option>
+              <option value="S">South (S)</option>
+              <option value="E">East (E)</option>
+              <option value="W">West (W)</option>
+            </select>
+          </div>
+          <div className="flex flex-col">
+            <label className="text-xs font-semibold text-slate-600 mb-1">Signal Enforcement Mode</label>
+            <select
+              value={signalMode}
+              onChange={(e) => setSignalMode(e.target.value)}
+              className="border rounded px-3 py-2 text-sm bg-white"
+            >
+              <option value="AUTO">
+                Auto Sync ({liveSignalInfo ? `Live: ${liveSignalInfo.signal_state}` : "Corridor"})
+              </option>
+              <option value="RED">RED (Enforce Stop-Line + Helmet)</option>
+              <option value="GREEN">GREEN (Helmet Only)</option>
+            </select>
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center gap-4 mt-3 text-sm">
+          <label>Stop line at {line.percent}% from top
+            <input className="ml-2" type="range" min="20" max="95" value={line.percent}
+              onChange={e => setLine({ ...line, percent: Number(e.target.value) })} />
+          </label>
+          <label>Travel direction
+            <select className="ml-2 border rounded p-1" value={line.direction}
+              onChange={e => setLine({ ...line, direction: e.target.value })}>
+              <option value="down">Toward bottom</option>
+              <option value="up">Toward top</option>
+            </select>
+          </label>
+        </div>
+        <p className="text-xs text-slate-600 mt-2">
+          Use footage of one approach. Auto follows the signal during processing.
+          For recorded clips, verify the original phase before approving any crossing.
+          Unknown signals disable crossing detection.
+        </p>
+        {liveSignalInfo && (
+          <div className="mt-2 text-xs text-slate-600">
+            Green Corridor {junctionId} ({approach}):{" "}
+            <strong className={liveSignalInfo.signal_state === "RED" ? "text-red-600" : liveSignalInfo.signal_state === "GREEN" ? "text-emerald-700" : "text-slate-600"}>
+              {liveSignalInfo.signal_state}
+            </strong>{" "}
+            ({liveSignalInfo.mode})
+          </div>
+        )}
         <input
           type="tel"
           value={recipientPhone}
           onChange={(e) => setRecipientPhone(e.target.value)}
           placeholder="Optional phone number for e-challan SMS"
-          className="mt-4 w-4/6 max-w-xl border rounded px-3 py-2"
+          className="mt-3 w-4/6 max-w-3xl border rounded px-3 py-2"
         />
         <button
           className="bg-red-500 text-white px-6 py-2 rounded-md shadow hover:bg-red-600 focus:outline-none focus:ring-2 focus:ring-red-500 focus:ring-opacity-50 mt-5"

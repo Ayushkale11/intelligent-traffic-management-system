@@ -1,5 +1,13 @@
 import { useRecoilState, useRecoilValue } from "recoil";
-import { fileState, processedVideoState } from "../atoms/processedVideo";
+import {
+  approachState,
+  fileState,
+  junctionIdState,
+  processedVideoState,
+  recipientPhoneState,
+  signalModeState,
+  stopLineState,
+} from "../atoms/processedVideo";
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import axios from "axios";
@@ -8,6 +16,11 @@ export function Detect() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const file = useRecoilValue(fileState);
+  const junctionId = useRecoilValue(junctionIdState);
+  const signalMode = useRecoilValue(signalModeState);
+  const line = useRecoilValue(stopLineState);
+  const approach = useRecoilValue(approachState);
+  const recipientPhone = useRecoilValue(recipientPhoneState);
   const [processedData, setProcessedData] = useRecoilState(processedVideoState);
   const [manualStatuses, setManualStatuses] = useState({});
   const [batchMessage, setBatchMessage] = useState("");
@@ -26,6 +39,14 @@ export function Detect() {
 
         const formData = new FormData();
         formData.append("video", file);
+        formData.append("junction_id", junctionId || "J0");
+        formData.append("signal_state", signalMode || "AUTO");
+        formData.append("approach", approach || "N");
+        formData.append("direction", line.direction);
+        formData.append("stop_line_ratio", String(line.percent / 100));
+        if (recipientPhone) {
+          formData.append("phonenumber", recipientPhone);
+        }
 
         const response = await axios.post("http://localhost:3000/predict", formData, {
           headers: {
@@ -44,7 +65,7 @@ export function Detect() {
     };
 
     detectTrafficViolation();
-  }, [file, setProcessedData]);
+  }, [file, junctionId, signalMode, approach, line, recipientPhone, setProcessedData]);
 
   const issueManualChallan = async (plateObj) => {
     const plateText = plateObj.plate_text;
@@ -161,7 +182,8 @@ export function Detect() {
             <div className="w-full flex flex-wrap justify-between items-center text-sm text-gray-600 gap-2">
               <span>
                 Frames: <strong>{processedData.framesProcessed}</strong> | Duration:{" "}
-                <strong>{processedData.durationSeconds}s</strong> | Mode: <strong>{processedData.mode}</strong>
+                <strong>{processedData.durationSeconds}s</strong> | Mode: <strong>{processedData.mode}</strong> |{" "}
+                Final signal: <strong>{processedData.junctionId || "J0"} ({processedData.signalState || "UNKNOWN"})</strong>
               </span>
               <a
                 href={processedData.videoUrl}
@@ -178,10 +200,10 @@ export function Detect() {
           <div className="grid md:grid-cols-2 gap-6">
             <section className="bg-white rounded-lg shadow p-4">
               <h2 className="text-lg font-bold text-red-600 mb-3">
-                Helmet Violations & Auto E-Challan ({violations.length})
+                Traffic Violations & Auto E-Challan ({violations.length})
               </h2>
               {violations.length === 0 ? (
-                <p className="text-sm text-gray-500">No helmet violations detected in this video.</p>
+                <p className="text-sm text-gray-500">No violations detected in this video.</p>
               ) : (
                 <div className="flex flex-col gap-3">
                   {violations.map((v, idx) => (
@@ -194,9 +216,9 @@ export function Detect() {
                         />
                       )}
                       <div className="flex-1 text-sm">
-                        <div className="font-bold text-base">{v.plate_text}</div>
+                        <div className="font-bold text-base">{v.plate_text || `Track #${v.tracking_id} (plate unreadable)`}</div>
                         <div className="text-gray-600">
-                          {v.violation_type} | Time: {v.timestamp} (Frame {v.frame}) | Conf: {v.confidence}
+                          {v.violation_type} | {v.junction_id || "J0"} [{v.signal_state || "n/a"}] | Time: {v.timestamp} (Frame {v.frame}) | Conf: {v.confidence}
                         </div>
                         <div className="mt-1 flex flex-wrap gap-2 text-xs">
                           <span className="px-2 py-0.5 rounded bg-green-100 text-green-800">

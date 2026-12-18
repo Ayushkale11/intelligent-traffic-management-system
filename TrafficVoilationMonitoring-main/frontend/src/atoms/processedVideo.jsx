@@ -19,3 +19,20 @@ export const recipientPhoneState=atom({
   key:'recipientPhone',
   default:''
 })
+export const junctionIdState=atom({
+  key:'junctionId',
+  default:'J0'
+})
+export const signalModeState=atom({
+  key:'signalMode',
+  default:'AUTO'
+})
+export const approachState=atom({
+  key:'approach',
+  default:'N'
+})
+
+export const stopLineState = atom({
+  key: 'stopLine',
+  default: { percent: 85, direction: 'down' }
+});

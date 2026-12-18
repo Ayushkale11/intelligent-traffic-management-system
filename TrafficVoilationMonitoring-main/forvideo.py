@@ -1,19 +1,62 @@
 import os
+import sys
 import tempfile
+import threading
 import time
 import uuid
+import requests
 from flask import Flask, jsonify, request, send_file
 from flask_cors import CORS
-from detector import BASE_DIR, get_models, process_video_file
+from ultralytics import YOLO
+from detector import BASE_DIR, VEHICLE_WEIGHTS, get_models, process_video_file
+
+VD_DIR = os.path.join(os.path.dirname(BASE_DIR), "VD")
+if VD_DIR not in sys.path:
+    sys.path.insert(0, VD_DIR)
+
+from camera_demand import analyze_video_demand
 
 app = Flask(__name__)
 CORS(app)
 
 PROCESSED_DIR = os.path.join(BASE_DIR, "processed_videos")
+GREEN_CORRIDOR_URL = os.environ.get("GREEN_CORRIDOR_URL", "http://127.0.0.1:5000")
+DEFAULT_SAMPLE_VIDEO = os.path.join(BASE_DIR, "input", "traffic (1).mp4")
 os.makedirs(PROCESSED_DIR, exist_ok=True)
+
+_demand_lock = threading.Lock()
+_demand_model = None
+
+
+def _get_demand_model():
+    """Dedicated YOLO instance for ByteTrack demand counting to avoid tracker collisions."""
+    global _demand_model
+    if _demand_model is None:
+        _demand_model = YOLO(VEHICLE_WEIGHTS if os.path.exists(VEHICLE_WEIGHTS) else "yolov8n.pt")
+    return _demand_model
 
 # Preload models at startup
 get_models()
+
+
+def _resolve_signal_state(requested_state, junction_id, approach="N"):
+    """Resolve explicit RED/GREEN signal or fetch live state from Green Corridor."""
+    val = str(requested_state or "AUTO").strip().upper()
+    if val in ("RED", "GREEN"):
+        return val
+    try:
+        resp = requests.get(
+            f"{GREEN_CORRIDOR_URL}/signal-state/{junction_id}",
+            params={"approach": approach},
+            timeout=0.6,
+        )
+        if resp.status_code == 200:
+            state = str(resp.json().get("signal_state", "UNKNOWN")).upper()
+            if state in ("RED", "GREEN"):
+                return state
+    except Exception:
+        pass
+    return "UNKNOWN"
 
 
 def _cleanup_old_videos(max_age_seconds=3600):
@@ -41,6 +84,13 @@ def process_video():
     video_file = request.files["video"]
     suffix = os.path.splitext(video_file.filename or "input.mp4")[1] or ".mp4"
 
+    junction_id = (request.form.get("junction_id") or "J0").strip()
+    approach = (request.form.get("approach") or "N").strip().upper()
+    mode = (request.form.get("signal_state") or "AUTO").strip().upper()
+    direction = request.form.get("direction", "down")
+    if mode not in ("AUTO", "RED", "GREEN") or approach not in ("N", "S", "E", "W") or direction not in ("up", "down"):
+        return jsonify(error="Invalid signal, approach or crossing direction"), 400
+
     temp_in = tempfile.NamedTemporaryFile(suffix=suffix, delete=False)
     temp_in_path = temp_in.name
     temp_in.close()
@@ -48,9 +98,33 @@ def process_video():
     video_id = f"{uuid.uuid4().hex}.mp4"
     out_path = os.path.join(PROCESSED_DIR, video_id)
 
+    last_check = None
+    cached = "UNKNOWN"
+
+    def live_signal():
+        nonlocal last_check, cached
+        now = time.monotonic()
+        if last_check is None or now - last_check >= 1:
+            cached = _resolve_signal_state("AUTO", junction_id, approach)
+            last_check = now
+        return cached
+
+    try:
+        stop_line_ratio = min(0.95, max(0.2, float(request.form.get("stop_line_ratio", 0.85))))
+    except (TypeError, ValueError):
+        stop_line_ratio = 0.85
+
     try:
         video_file.save(temp_in_path)
-        result = process_video_file(temp_in_path, out_path)
+        result = process_video_file(
+            temp_in_path,
+            out_path,
+            signal_state=mode,
+            signal_provider=live_signal if mode == "AUTO" else None,
+            direction=direction,
+            junction_id=junction_id,
+            stop_line_ratio=stop_line_ratio,
+        )
         return jsonify({
             "video_id": video_id,
             "video_url": f"/video/{video_id}",
@@ -78,6 +152,61 @@ def get_processed_video(video_id):
     if not os.path.exists(path):
         return jsonify({"error": "Processed video not found"}), 404
     return send_file(path, mimetype="video/mp4", conditional=True)
+
+
+@app.route("/analyze_demand", methods=["POST"])
+def analyze_demand():
+    """Extract N/S/E/W queue counts from uploaded or sample footage and push to Green Corridor."""
+    temp_in_path = None
+    data = request.get_json(silent=True) or {}
+    junction_id = request.form.get("junction_id", data.get("junction_id", 0))
+    try:
+        junction_id = int(junction_id)
+    except (TypeError, ValueError):
+        pass
+    try:
+        max_frames = int(request.form.get("max_frames", data.get("max_frames", 45)))
+        frame_stride = int(request.form.get("frame_stride", data.get("frame_stride", 3)))
+    except (ValueError, TypeError):
+        return jsonify(error="Frame limit and stride must be integers"), 400
+    push_enabled = str(request.form.get("push", data.get("push", True))).lower() != "false"
+
+    try:
+        if "video" in request.files:
+            vf = request.files["video"]
+            suffix = os.path.splitext(vf.filename or "sample.mp4")[1] or ".mp4"
+            tmp = tempfile.NamedTemporaryFile(suffix=suffix, delete=False)
+            temp_in_path = tmp.name
+            tmp.close()
+            vf.save(temp_in_path)
+            source_path = temp_in_path
+        else:
+            source_path = DEFAULT_SAMPLE_VIDEO
+
+        if not os.path.exists(source_path):
+            return jsonify({"error": f"Sample video not found: {source_path}"}), 404
+
+        push_url = f"{GREEN_CORRIDOR_URL}/get-corridor-signals" if push_enabled else None
+
+        with _demand_lock:
+            result = analyze_video_demand(
+                video_path=source_path,
+                model=_get_demand_model(),
+                junction_id=junction_id,
+                max_frames=max(1, min(max_frames, 180)),
+                frame_stride=max(1, min(frame_stride, 10)),
+                push_url=push_url,
+                source_name="uploaded clip" if temp_in_path else None,
+            )
+        return jsonify({"status": "ok", **result})
+    except Exception as exc:
+        return jsonify({"error": str(exc)}), 500
+    finally:
+        if temp_in_path and os.path.exists(temp_in_path):
+            try:
+                os.remove(temp_in_path)
+            except OSError:
+                pass
 
 
 if __name__ == "__main__":

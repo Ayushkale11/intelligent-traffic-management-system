@@ -1,4 +1,6 @@
 import os
+import math
+import time
 from flask import Flask, request, jsonify
 import requests
 from flask_cors import CORS
@@ -8,6 +10,9 @@ app = Flask(__name__)
 CORS(app)
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+ENFORCEMENT_API_URL = os.environ.get("ENFORCEMENT_API_URL", "http://127.0.0.1:3000")
+CAMERA_DEMAND_TTL_S = 120.0
+SIGNAL_TTL_S = 5.0
 
 # ── Fair, Density-Based 4-Approach Signal Timing Configuration ─────────────
 APPROACHES = ("N", "S", "E", "W")
@@ -40,6 +45,12 @@ SIGNAL_CONFIG = {
 
 # Per-junction live controller state (keyed by junction id)
 JUNCTION_CONTROLLERS = {}
+
+# Live camera-derived demand per junction (pushed by VD/camera_demand.py or /analyze_demand)
+CAMERA_DEMAND_STORE = {}
+
+# Latest signal decisions per junction (queried by TrafficVoilationMonitoring for signal-aware enforcement)
+LATEST_JUNCTION_SIGNALS = {}
 
 # ── Green Corridor proximity thresholds (metres) ──────────────────────────
 AMBULANCE_WAVE_M  = 450   # green-wave pre-emption zone ahead of ambulance
@@ -530,6 +541,10 @@ def get_corridor_signals():
     amb_lng = float(data.get("amb_lng", 0))
     amb_heading = float(data.get("amb_heading", 0))
     amb_active = bool(data.get("amb_active", False))
+    # A camera publishes observations only. The dashboard advances the controller
+    # clock with route context, so a feed cannot cancel emergency priority.
+    if "queues" in data and "junctions" not in data:
+        return camera_demand()
     junctions = data.get("junctions", [])
     route = data.get("route_coordinates", [])
     cfg = resolve_signal_config(data.get("config"))
@@ -571,6 +586,26 @@ def get_corridor_signals():
         eta_s = route_distance / speed_mps if on_route else None
 
         queues, waits = extract_approach_inputs(j)
+        cam_entry = CAMERA_DEMAND_STORE.get(str(j_id))
+        demand_source = "simulated"
+        cam_queues = {}
+        if (
+            cam_entry
+            and cam_entry.get("enabled", True)
+            and (time.time() - cam_entry.get("updated_at", 0)) <= CAMERA_DEMAND_TTL_S
+        ):
+            cam_queues = cam_entry.get("queues", {})
+            for a in APPROACHES:
+                if a in cam_queues:
+                    queues[a] = max(0.0, float(cam_queues[a]))
+                    waits[a] = cam_entry["waits"].get(a, 0.0)
+            demand_source = f"camera:{cam_entry.get('source', 'live')}"
+        # Drop simulated waiting history when an approach first switches to a camera.
+        controller = JUNCTION_CONTROLLERS.get(j_id)
+        prior = LATEST_JUNCTION_SIGNALS.get(str(j_id), {})
+        if controller:
+            for a in cam_queues.keys() - set(prior.get("camera_approaches", [])):
+                controller["wait_s"][a] = 0.0
         ahead = bool(amb_active and on_route)
 
         if amb_active and on_route and eta_s <= PREEMPT_ETA_S:
@@ -636,7 +671,7 @@ def get_corridor_signals():
                 "remaining_green_s": remaining_green_s,
             }
 
-        signals.append({
+        sig_payload = {
             "id": j_id,
             "action": action,
             "action_name": ACTION_NAMES[action],
@@ -656,7 +691,20 @@ def get_corridor_signals():
             "approach_queues": approach_queues,
             "approach_waits": approach_waits,
             "schedule": schedule,
-        })
+            "demand_source": demand_source,
+            "camera_approaches": list(cam_queues),
+        }
+        signals.append(sig_payload)
+        LATEST_JUNCTION_SIGNALS[str(j_id)] = {
+            "junction_id": j_id,
+            "mode": mode,
+            "active_approach": active_approach,
+            "green_approaches": green_approaches,
+            "action_name": ACTION_NAMES[action],
+            "demand_source": demand_source,
+            "camera_approaches": list(cam_queues),
+            "updated_at": time.time(),
+        }
 
     return jsonify({
         "signals": signals,
@@ -667,7 +715,127 @@ def get_corridor_signals():
             "next_junction": next_ahead,
             "model": "density_fair_4phase",
             "config": cfg,
+            "camera_feed_count": sum(v["active"] for v in _serialize_camera_feeds().values()),
         },
+    })
+
+
+def _serialize_camera_feeds():
+    now = time.time()
+    feeds = {}
+    for j_key, entry in CAMERA_DEMAND_STORE.copy().items():
+        age_s = round(max(0.0, now - entry.get("updated_at", now)), 1)
+        feeds[j_key] = {
+            **entry,
+            "age_s": age_s,
+            "active": bool(entry.get("enabled", True) and age_s <= CAMERA_DEMAND_TTL_S),
+        }
+    return feeds
+
+
+@app.route("/camera-demand", methods=["GET", "POST"])
+def camera_demand():
+    """Receive or inspect camera-derived N/S/E/W vehicle queue counts per junction."""
+    if request.method == "GET":
+        return jsonify({"feeds": _serialize_camera_feeds()})
+
+    data = request.json or {}
+    j_id = str(data.get("junction_id", 0)).upper().removeprefix("J")
+    raw_queues = data.get("queues", {})
+    raw_waits = data.get("waits", {})
+    if not j_id.isdecimal() or not isinstance(raw_queues, dict) or not isinstance(raw_waits, dict):
+        return jsonify(error="Invalid junction, queues or waits"), 400
+    j_id = int(j_id)
+    queues, waits = {}, {}
+    for a in APPROACHES:
+        key = a.lower()
+        value = raw_queues.get(a, raw_queues.get(key, data.get(f"{key}_queue")))
+        if value is None:
+            continue
+        try:
+            q = float(value)
+            wait = float(raw_waits.get(a, raw_waits.get(key, data.get(f"{key}_wait", 0))))
+            if not (math.isfinite(q) and math.isfinite(wait) and min(q, wait) >= 0):
+                raise ValueError
+            queues[a] = round(q)
+            waits[a] = wait if queues[a] else 0
+        except (TypeError, ValueError, OverflowError):
+            return jsonify(error=f"Invalid demand for {a}"), 400
+    if not queues:
+        return jsonify(error="Missing approach counts"), 400
+    previous = CAMERA_DEMAND_STORE.get(str(j_id), {})
+    entry = {
+        "junction_id": j_id,
+        "queues": queues,
+        "waits": waits,
+        "entries": data.get("entries", {}),
+        "frames_analyzed": data.get("frames_analyzed", 0),
+        "source": str(data.get("source", "camera")),
+        "timestamp": data.get("timestamp", ""),
+        "enabled": previous.get("enabled", True),
+        "updated_at": time.time(),
+    }
+    CAMERA_DEMAND_STORE[str(j_id)] = entry
+    return jsonify({"status": "ok", "feed": _serialize_camera_feeds()[str(j_id)]})
+
+
+@app.route("/camera-demand/toggle", methods=["POST"])
+def toggle_camera_demand():
+    """Enable or disable live camera queue override for a junction."""
+    data = request.json or {}
+    j_key = str(data.get("junction_id", 0)).upper().removeprefix("J")
+    if j_key not in CAMERA_DEMAND_STORE:
+        return jsonify({"error": f"No camera demand recorded for junction {j_key}"}), 404
+    enabled = bool(data.get("enabled", not CAMERA_DEMAND_STORE[j_key].get("enabled", True)))
+    CAMERA_DEMAND_STORE[j_key]["enabled"] = enabled
+    return jsonify({"status": "ok", "feed": _serialize_camera_feeds()[j_key]})
+
+
+@app.route("/signal-state", methods=["GET"])
+@app.route("/signal-state/<junction_id>", methods=["GET"])
+def signal_state(junction_id=None):
+    """Expose latest junction signal state for signal-aware violation monitoring."""
+    approach = (request.args.get("approach") or "N").strip().upper()
+    if junction_id is None:
+        return jsonify({"junctions": LATEST_JUNCTION_SIGNALS})
+
+    if approach not in APPROACHES:
+        return jsonify(error="Invalid approach"), 400
+    normalized_id = str(junction_id).strip().upper().removeprefix("JUNCTION").removeprefix("J").strip()
+    state = LATEST_JUNCTION_SIGNALS.get(normalized_id)
+    if not state or time.time() - state["updated_at"] > SIGNAL_TTL_S:
+        return jsonify(junction_id=junction_id, approach=approach, signal_state="UNKNOWN",
+                       mode="STALE" if state else "UNTRACKED", green_approaches=[])
+
+    green_set = set(state.get("green_approaches") or [])
+    signal_color = "GREEN" if approach in green_set else "RED"
+    return jsonify({
+        **state,
+        "approach": approach,
+        "signal_state": signal_color,
+    })
+
+
+@app.route("/integration/overview", methods=["GET"])
+def integration_overview():
+    """Unified control-center summary combining camera feeds, signals, and e-challans."""
+    enforcement = {"available": False, "summary": None, "recent": []}
+    try:
+        resp = requests.get(f"{ENFORCEMENT_API_URL}/api/public-summary", timeout=2.5)
+        if resp.status_code == 200:
+            payload = resp.json()
+            enforcement = {
+                "available": True,
+                "summary": payload.get("summary"),
+                "recent": payload.get("recent", []),
+            }
+    except Exception as exc:
+        enforcement["error"] = str(exc)
+
+    return jsonify({
+        "camera_feeds": _serialize_camera_feeds(),
+        "junction_signals": LATEST_JUNCTION_SIGNALS,
+        "enforcement": enforcement,
     })
 
 
