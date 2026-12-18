@@ -1,0 +1,1148 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Green Corridor Dashboard</title>
+    <link rel="stylesheet" href="styles.css">
+    <link rel="stylesheet" href="https://unpkg.com/leaflet/dist/leaflet.css"/>
+</head>
+<body>
+
+<div class="top-bar">
+    <h2>🚑 Smart Green Corridor Control Panel</h2>
+    <span class="model-pill" id="modelPill">⚖️ Active Controller: Fair Density 4-Approach + Route Green Wave</span>
+</div>
+
+<div class="controls">
+    <div class="hospital-section">
+        <label for="hospitalDropdown">Hospital:</label>
+        <select id="hospitalDropdown"></select>
+        <button class="btn-secondary" onclick="addHospital()">+ Add</button>
+        <button class="btn-danger" onclick="deleteHospital()">Delete</button>
+    </div>
+
+    <div class="demo-section">
+        <label for="startModeSelect">Start Point:</label>
+        <select id="startModeSelect" onchange="onStartModeChange()">
+            <option value="showcase">🎯 Showcase Corridor (Multi-Junction)</option>
+            <option value="random">🎲 Random (&gt;600m away)</option>
+            <option value="click">📍 Click Map to Set Start</option>
+        </select>
+
+        <label for="speedSelect">Speed:</label>
+        <select id="speedSelect" onchange="onSpeedChange()">
+            <option value="0.5">0.5x (Slow Demo)</option>
+            <option value="1" selected>1x (Normal ~50 km/h)</option>
+            <option value="2">2x (Fast)</option>
+        </select>
+    </div>
+
+    <div class="emergency-section">
+        <button id="pauseBtn" class="btn-secondary" onclick="togglePause()" disabled>
+            ⏸ Pause
+        </button>
+        <button id="emergencyBtn" class="btn-emergency" onclick="toggleEmergency()">
+            🚨 Activate Emergency Mode
+        </button>
+    </div>
+</div>
+
+<div class="map-wrapper">
+    <div id="map"></div>
+    <div class="map-legend">
+        <span class="legend-item"><span class="dot dot-green"></span> Green Wave / Hard Lock</span>
+        <span class="legend-item"><span class="dot dot-amber"></span> Density Wave Align / Max-Wait</span>
+        <span class="legend-item"><span class="dot dot-cyan"></span> Fair Density Normal</span>
+        <span class="legend-item"><span class="dot dot-red"></span> Red Signal + Queue</span>
+    </div>
+</div>
+
+<!-- Signal Mode Display -->
+<div id="signalModePanel">
+    <span>⚖️ Mode: <strong id="signalModeText">Fair Density (4-Approach)</strong></span>
+    <span>| 📍 Junction / Next: <strong id="signalDistText">--</strong></span>
+    <span>| ⏱️ ETA: <strong id="signalEtaText">--</strong></span>
+    <span>| 🟢 Phase: <strong id="signalPhaseText">--</strong></span>
+    <span>| 🌊 Wave: <strong id="signalWaveText">0 junctions</strong></span>
+    <span>| 🚗 Cleared: <strong id="queueClearedText">0</strong></span>
+    <span>| ⏳ Saved: <strong id="timeSavedText">0s</strong></span>
+</div>
+
+<!-- Live Demo Telemetry HUD -->
+<div class="hud-grid">
+    <div class="hud-card">
+        <h4>Ambulance &amp; Route</h4>
+        <div class="hud-big" id="etaValue">--</div>
+        <div class="hud-sub" id="routeStatsText">Standby — fair density scheduler balancing 4 approaches</div>
+    </div>
+
+    <div class="hud-card">
+        <h4>Green Corridor Impact</h4>
+        <div class="hud-big" id="impactValue">0 cars / 0s</div>
+        <div class="hud-sub" id="impactSubText">Queues cleared &amp; delay avoided ahead of ambulance</div>
+    </div>
+
+    <div class="hud-card" style="grid-column: span 2;">
+        <h4>Upcoming Route Junctions (Live Green Wave)</h4>
+        <div class="corridor-strip" id="corridorStrip">
+            <span class="junction-chip">Activate Emergency Mode to preview live route junctions</span>
+        </div>
+    </div>
+
+    <div class="hud-card" style="grid-column: 1 / -1;">
+        <div class="timing-header">
+            <h4 style="margin:0;">Junction Signal Timing &amp; 4-Approach Demand Schedule</h4>
+            <div class="timing-controls">
+                <label for="inspectJunctionSelect">Inspect:</label>
+                <select id="inspectJunctionSelect" onchange="onInspectJunctionChange()">
+                    <option value="auto">Auto (Next Ahead / J0)</option>
+                </select>
+                <span class="timing-pill" id="inspectPhasePill">Active: --</span>
+                <span class="timing-pill" id="inspectTimerPill">Timer: --</span>
+            </div>
+        </div>
+        <div class="timing-progress-track">
+            <div class="timing-progress-fill" id="inspectProgressFill"></div>
+        </div>
+        <table class="schedule-table">
+            <thead>
+                <tr>
+                    <th>Rank</th>
+                    <th>Approach</th>
+                    <th>Status</th>
+                    <th>Queue</th>
+                    <th>Wait Time</th>
+                    <th>Demand Score</th>
+                    <th>Allocated Green</th>
+                </tr>
+            </thead>
+            <tbody id="scheduleTableBody">
+                <tr><td colspan="7">Waiting for controller schedule...</td></tr>
+            </tbody>
+        </table>
+        <div class="sim-note" id="scheduleNoteText">
+            Note: Approach queue counts are simulated locally in the browser; schedule durations and max-wait fairness are computed by the backend controller.
+        </div>
+    </div>
+</div>
+
+<script src="https://unpkg.com/leaflet/dist/leaflet.js"></script>
+
+<script>
+
+/* ==============================
+   DEFAULT HOSPITAL DATA
+================================*/
+
+const defaultHospitals = [
+    { name: "Atlanta General Hospital", lat: 33.7527, lng: -84.3875 },
+    { name: "Peachtree Medical Center", lat: 33.7600, lng: -84.3900 }
+];
+
+let hospitals = JSON.parse(localStorage.getItem("hospitals")) || defaultHospitals;
+
+function saveHospitals() {
+    localStorage.setItem("hospitals", JSON.stringify(hospitals));
+}
+
+/* ==============================
+   MAP INIT & CUSTOM ICONS
+================================*/
+
+const bounds = L.latLngBounds(
+    [33.745222, -84.404556],
+    [33.770028, -84.368194]
+);
+
+const map = L.map('map', {
+    maxBounds: bounds,
+    maxBoundsViscosity: 1.0,
+    minZoom: 15,
+    maxZoom: 18
+}).setView([33.7545, -84.3895], 16);
+
+map.setMaxBounds(bounds);
+
+L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    attribution: '© OpenStreetMap'
+}).addTo(map);
+
+function makeAmbulanceIcon(isEmergency) {
+    const html = `
+        <div class="amb-beacon">
+            ${isEmergency ? '<div class="amb-pulse"></div>' : ''}
+            <div class="amb-core">🚑</div>
+        </div>
+    `;
+    return L.divIcon({
+        html,
+        className: '',
+        iconSize: [34, 34],
+        iconAnchor: [17, 17]
+    });
+}
+
+function makeHospitalIcon() {
+    return L.divIcon({
+        html: `<div style="
+            width:26px;height:26px;border-radius:7px;
+            background:#0f172a;border:2px solid #38bdf8;
+            box-shadow:0 0 8px rgba(56,189,248,0.65);
+            display:flex;align-items:center;justify-content:center;
+            font-size:15px;">🏥</div>`,
+        className: '',
+        iconSize: [26, 26],
+        iconAnchor: [13, 13]
+    });
+}
+
+let ambulanceLat = 33.7495;
+let ambulanceLng = -84.3950;
+let customClickStart = false;
+
+let ambulanceMarker = L.marker([ambulanceLat, ambulanceLng], {
+    icon: makeAmbulanceIcon(false),
+    zIndexOffset: 1000
+}).addTo(map).bindPopup("Ambulance Start");
+
+let hospitalMarkers = [];
+let fullRouteLine = null;
+let remainingRouteLine = null;
+let routeCoordinates = [];
+let animationInterval = null;
+let standbyInterval = null;
+let isPaused = false;
+let speedMultiplier = 1;
+let currentSpeedMps = 13.9;
+let lastQueueTotals = [];
+let queueCleared = 0;
+let timeSavedSeconds = 0;
+
+/* ==============================
+   LOAD HOSPITALS
+================================*/
+
+function loadHospitals() {
+    const dropdown = document.getElementById("hospitalDropdown");
+    dropdown.innerHTML = "";
+    hospitalMarkers.forEach(marker => map.removeLayer(marker));
+    hospitalMarkers = [];
+
+    hospitals.forEach((hospital, index) => {
+        const option = document.createElement("option");
+        option.value = index;
+        option.textContent = hospital.name;
+        dropdown.appendChild(option);
+
+        const marker = L.marker([hospital.lat, hospital.lng], {
+            icon: makeHospitalIcon(),
+            zIndexOffset: 900
+        }).addTo(map).bindPopup(`🏥 ${hospital.name}`);
+        hospitalMarkers.push(marker);
+    });
+}
+
+/* ==============================
+   ADD / DELETE HOSPITAL
+================================*/
+
+function addHospital() {
+    const name = prompt("Enter Hospital Name:");
+    const lat = parseFloat(prompt("Enter Latitude:"));
+    const lng = parseFloat(prompt("Enter Longitude:"));
+
+    if (name && !isNaN(lat) && !isNaN(lng)) {
+        hospitals.push({ name, lat, lng });
+        saveHospitals();
+        loadHospitals();
+    }
+}
+
+function deleteHospital() {
+    const dropdown = document.getElementById("hospitalDropdown");
+    const selectedIndex = dropdown.value;
+    if (selectedIndex !== "") {
+        hospitals.splice(selectedIndex, 1);
+        saveHospitals();
+        loadHospitals();
+    }
+}
+
+/* ==============================
+   START LOCATION MODES
+================================*/
+
+function onStartModeChange() {
+    const mode = document.getElementById("startModeSelect").value;
+    customClickStart = (mode === "click");
+    map.getContainer().style.cursor = customClickStart ? "crosshair" : "";
+    if (!emergencyActive && mode === "showcase") {
+        pickShowcaseStart();
+    }
+}
+
+map.on("click", (e) => {
+    if (!customClickStart || emergencyActive) return;
+    ambulanceLat = e.latlng.lat;
+    ambulanceLng = e.latlng.lng;
+    ambulanceMarker.setLatLng([ambulanceLat, ambulanceLng]);
+});
+
+function pickShowcaseStart() {
+    const dropdown = document.getElementById("hospitalDropdown");
+    const hospital = hospitals[dropdown.value] || hospitals[0];
+    // Pick a start across the downtown Atlanta junction grid from the selected hospital
+    if (hospital && hospital.lat > 33.756) {
+        ambulanceLat = 33.7495;
+        ambulanceLng = -84.3875;
+    } else {
+        ambulanceLat = 33.7635;
+        ambulanceLng = -84.3955;
+    }
+    ambulanceMarker.setLatLng([ambulanceLat, ambulanceLng]);
+}
+
+function randomStartLocation() {
+    const dropdown = document.getElementById("hospitalDropdown");
+    const hospital = hospitals[dropdown.value];
+    for (let attempt = 0; attempt < 25; attempt++) {
+        const lat = 33.748 + Math.random() * 0.017;
+        const lng = -84.398 + Math.random() * 0.016;
+        if (!hospital || map.distance([lat, lng], [hospital.lat, hospital.lng]) >= 650) {
+            ambulanceLat = lat;
+            ambulanceLng = lng;
+            ambulanceMarker.setLatLng([ambulanceLat, ambulanceLng]);
+            return;
+        }
+    }
+    pickShowcaseStart();
+}
+
+function onSpeedChange() {
+    speedMultiplier = parseFloat(document.getElementById("speedSelect").value) || 1;
+}
+
+/* ==============================
+   EMERGENCY TOGGLE & PAUSE
+================================*/
+
+let emergencyActive = false;
+
+function togglePause() {
+    if (!emergencyActive) return;
+    isPaused = !isPaused;
+    document.getElementById("pauseBtn").textContent = isPaused ? "▶ Resume" : "⏸ Pause";
+}
+
+async function toggleEmergency() {
+    const btn = document.getElementById("emergencyBtn");
+    const pauseBtn = document.getElementById("pauseBtn");
+    emergencyActive = !emergencyActive;
+
+    if (emergencyActive) {
+        stopStandbyPpoLoop();
+        isPaused = false;
+        pauseBtn.disabled = false;
+        pauseBtn.textContent = "⏸ Pause";
+        btn.textContent = "🛑 Deactivate Emergency Mode";
+        btn.classList.add("active");
+
+        queueCleared = 0;
+        timeSavedSeconds = 0;
+        lastQueueTotals.fill(null);
+        document.getElementById("queueClearedText").textContent = "0";
+        document.getElementById("timeSavedText").textContent = "0s";
+        document.getElementById("impactValue").textContent = "0 cars / 0s";
+
+        const startMode = document.getElementById("startModeSelect").value;
+        if (startMode === "showcase") {
+            pickShowcaseStart();
+        } else if (startMode === "random") {
+            randomStartLocation();
+        }
+
+        ambulanceMarker.setIcon(makeAmbulanceIcon(true));
+        await generateRoute();
+
+        if (routeCoordinates.length > 0) {
+            startAnimation();
+        } else {
+            emergencyActive = false;
+            pauseBtn.disabled = true;
+            btn.textContent = "🚨 Activate Emergency Mode";
+            btn.classList.remove("active");
+            ambulanceMarker.setIcon(makeAmbulanceIcon(false));
+            startStandbyPpoLoop();
+        }
+    } else {
+        btn.textContent = "🚨 Activate Emergency Mode";
+        btn.classList.remove("active");
+        pauseBtn.disabled = true;
+        pauseBtn.textContent = "⏸ Pause";
+        isPaused = false;
+        stopAnimation();
+        ambulanceMarker.setIcon(makeAmbulanceIcon(false));
+
+        document.getElementById("etaValue").textContent = "--";
+        document.getElementById("routeStatsText").textContent = "Standby — fair density scheduler balancing 4 approaches";
+        document.getElementById("corridorStrip").innerHTML =
+            '<span class="junction-chip">Activate Emergency Mode to preview live route junctions</span>';
+        if (fullRouteLine) map.removeLayer(fullRouteLine);
+        if (remainingRouteLine) map.removeLayer(remainingRouteLine);
+        updateModeDisplay("DENSITY_FAIR", 999, "NORMAL", 0, null);
+        startStandbyPpoLoop();
+    }
+}
+
+/* ==============================
+   ROUTE FROM BACKEND + RESAMPLING
+================================*/
+
+function resampleRoute(coords, stepMeters = 18) {
+    if (!coords || coords.length < 2) return coords || [];
+    const dense = [coords[0]];
+    for (let i = 1; i < coords.length; i++) {
+        const [lat1, lng1] = coords[i - 1];
+        const [lat2, lng2] = coords[i];
+        const dist = map.distance([lat1, lng1], [lat2, lng2]);
+        const steps = Math.max(1, Math.round(dist / stepMeters));
+        for (let s = 1; s <= steps; s++) {
+            const t = s / steps;
+            dense.push([lat1 + (lat2 - lat1) * t, lng1 + (lng2 - lng1) * t]);
+        }
+    }
+    return dense;
+}
+
+async function generateRoute() {
+    try {
+        const dropdown = document.getElementById("hospitalDropdown");
+        const hospital = hospitals[dropdown.value];
+
+        const response = await fetch("http://127.0.0.1:5000/get-route", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+                start: { lat: ambulanceLat, lng: ambulanceLng },
+                end:   { lat: hospital.lat, lng: hospital.lng }
+            })
+        });
+
+        const data = await response.json();
+        if (!data.routes || !data.routes[0]?.geometry?.coordinates) {
+            alert("No route returned from backend.");
+            return;
+        }
+
+        const rawCoords = data.routes[0].geometry.coordinates.map(c => [c[1], c[0]]);
+        routeCoordinates = resampleRoute(rawCoords, 18);
+
+        if (fullRouteLine) map.removeLayer(fullRouteLine);
+        if (remainingRouteLine) map.removeLayer(remainingRouteLine);
+
+        fullRouteLine = L.polyline(routeCoordinates, {
+            color: "#38bdf8",
+            weight: 4,
+            opacity: 0.35,
+            dashArray: "6, 8"
+        }).addTo(map);
+
+        remainingRouteLine = L.polyline(routeCoordinates, {
+            color: "#00ff88",
+            weight: 6,
+            opacity: 0.9
+        }).addTo(map);
+
+        map.fitBounds(fullRouteLine.getBounds(), { padding: [35, 35] });
+
+    } catch (error) {
+        console.error("Routing error:", error);
+        alert("Routing failed.");
+    }
+}
+
+/* ==============================
+   ETA & REMAINING DISTANCE
+================================*/
+
+function computeRemainingDistance(currentIndex) {
+    let meters = 0;
+    for (let i = currentIndex + 1; i < routeCoordinates.length; i++) {
+        meters += map.distance(routeCoordinates[i - 1], routeCoordinates[i]);
+    }
+    return meters;
+}
+
+function updateETA(currentIndex) {
+    const remainingMeters = computeRemainingDistance(currentIndex);
+    const speed = Math.max(5.0, currentSpeedMps);
+    const totalSec = Math.round(remainingMeters / speed);
+    const mins = Math.floor(totalSec / 60);
+    const secs = totalSec % 60;
+    document.getElementById("etaValue").textContent =
+        `${mins}:${String(secs).padStart(2, "0")} min`;
+    document.getElementById("routeStatsText").textContent =
+        `${Math.round(remainingMeters)}m remaining • ${Math.round(speed * 3.6)} km/h`;
+}
+
+/* ==============================
+   INITIAL LOAD
+================================*/
+
+loadHospitals();
+pickShowcaseStart();
+
+/* ================================================================
+   TRAFFIC SIGNAL ARROWS
+=================================================================*/
+
+const junctionCoords = [
+    [33 + 45/60 +  0.2/3600, -(84 + 23/60 + 18.4/3600)],
+    [33 + 45/60 +  2.9/3600, -(84 + 23/60 + 23.6/3600)],
+    [33 + 45/60 +  5.1/3600, -(84 + 23/60 + 27.5/3600)],
+    [33 + 44/60 + 57.8/3600, -(84 + 23/60 + 14.2/3600)],
+    [33 + 45/60 +  7.7/3600, -(84 + 23/60 + 31.7/3600)],
+    [33 + 45/60 + 12.7/3600, -(84 + 23/60 + 41.2/3600)],
+    [33 + 45/60 + 25.1/3600, -(84 + 23/60 + 33.7/3600)],
+    [33 + 45/60 + 19.6/3600, -(84 + 23/60 + 27.8/3600)],
+    [33 + 45/60 + 15.6/3600, -(84 + 23/60 + 23.2/3600)],
+    [33 + 45/60 + 11.1/3600, -(84 + 23/60 + 15.6/3600)],
+    [33 + 45/60 +  5.3/3600, -(84 + 23/60 +  7.3/3600)],
+    [33 + 45/60 +  2.3/3600, -(84 + 23/60 +  3.3/3600)],
+    [33 + 45/60 + 16.0/3600, -(84 + 23/60 +  3.5/3600)],
+    [33 + 45/60 + 16.1/3600, -(84 + 22/60 + 49.0/3600)],
+    [33 + 45/60 + 15.6/3600, -(84 + 23/60 + 23.3/3600)],
+    [33 + 45/60 + 20.0/3600, -(84 + 22/60 + 56.0/3600)],
+    [33 + 45/60 + 25.6/3600, -(84 + 22/60 + 56.1/3600)],
+    [33 + 45/60 + 25.7/3600, -(84 + 23/60 + 10.1/3600)],
+    [33 + 45/60 + 35.0/3600, -(84 + 23/60 + 15.4/3600)],
+    [33 + 45/60 + 30.4/3600, -(84 + 23/60 + 15.4/3600)],
+    [33 + 45/60 + 35.0/3600, -(84 + 23/60 + 31.5/3600)],
+    [33 + 45/60 + 44.2/3600, -(84 + 23/60 + 31.3/3600)],
+    [33 + 45/60 + 43.0/3600, -(84 + 23/60 + 42.5/3600)],
+    [33 + 45/60 + 52.5/3600, -(84 + 23/60 + 46.0/3600)],
+    [33 + 45/60 + 52.7/3600, -(84 + 23/60 + 25.5/3600)],
+    [33 + 45/60 + 52.8/3600, -(84 + 23/60 + 20.4/3600)],
+    [33 + 45/60 + 48.0/3600, -(84 + 23/60 + 20.4/3600)],
+    [33 + 45/60 + 44.2/3600, -(84 + 23/60 + 20.4/3600)],
+    [33 + 45/60 + 34.9/3600, -(84 + 23/60 + 20.7/3600)],
+    [33 + 45/60 + 35.0/3600, -(84 + 23/60 +  9.8/3600)],
+    [33 + 45/60 + 39.4/3600, -(84 + 23/60 +  3.1/3600)],
+    [33 + 45/60 + 43.7/3600, -(84 + 22/60 + 55.7/3600)],
+    [33 + 45/60 + 51.8/3600, -(84 + 23/60 +  3.0/3600)],
+    [33 + 45/60 + 52.9/3600, -(84 + 23/60 + 31.1/3600)]
+];
+
+const APPROACH   = 0.00020;
+const LANE_NUDGE = 0.00005;
+
+const approachDefs = [
+    [ APPROACH,  LANE_NUDGE,  180, true,  "N" ],
+    [-APPROACH, -LANE_NUDGE,    0, true,  "S" ],
+    [-LANE_NUDGE,  APPROACH,  270, false, "E" ],
+    [ LANE_NUDGE, -APPROACH,   90, false, "W" ],
+];
+
+const APPROACH_NAMES = {
+    N: "North",
+    S: "South",
+    E: "East",
+    W: "West",
+    NS: "NS Corridor",
+    EW: "EW Corridor",
+};
+
+function makeArrowIcon(color, rotation, carCount) {
+    const glow     = color === '#00cc44' ? 'drop-shadow(0 0 4px #00ff6699)' : 'drop-shadow(0 0 4px #ff330099)';
+    const badgeBg  = color === '#00cc44' ? '#003300' : '#330000';
+    const badgeTxt = color === '#00cc44' ? '#00ff66' : '#ff6644';
+
+    const html = `
+    <div style="display:flex;flex-direction:column;align-items:center;width:20px;">
+      <svg xmlns="http://www.w3.org/2000/svg"
+           width="20" height="28" viewBox="0 0 20 28"
+           style="display:block;filter:${glow}">
+        <g transform="rotate(${rotation},10,14)">
+          <rect x="7" y="16" width="6" height="10" rx="1"
+                fill="${color}" stroke="rgba(0,0,0,0.6)" stroke-width="1"/>
+          <polygon points="10,2 19,17 1,17"
+                   fill="${color}" stroke="rgba(0,0,0,0.6)" stroke-width="1"/>
+        </g>
+      </svg>
+      <div style="
+        margin-top:2px;
+        background:${badgeBg};
+        color:${badgeTxt};
+        font:bold 9px monospace;
+        border:1px solid ${color};
+        border-radius:3px;
+        text-align:center;
+        line-height:13px;
+        width:20px;
+        box-shadow:0 0 3px ${color}88;
+      ">${carCount}</div>
+    </div>`;
+
+    return L.divIcon({
+        html,
+        className:  '',
+        iconSize:   [20, 43],
+        iconAnchor: [10, 21]
+    });
+}
+
+const arrowData = [];
+const greenApproachesByJunction = [];
+const approachWaits = [];
+const latestSignalsById = new Map();
+const corridorRings = [];
+const junctionHubs = [];
+let latestNextJunctionId = 0;
+
+function onInspectJunctionChange() {
+    renderInspectedJunction();
+}
+
+function selectInspectJunction(ji) {
+    const sel = document.getElementById("inspectJunctionSelect");
+    if (sel) {
+        sel.value = String(ji);
+        renderInspectedJunction();
+    }
+}
+
+function initTrafficArrows() {
+    lastQueueTotals = new Array(junctionCoords.length).fill(null);
+    const inspectSelect = document.getElementById("inspectJunctionSelect");
+
+    junctionCoords.forEach(([lat, lng], ji) => {
+        if (inspectSelect) {
+            const opt = document.createElement("option");
+            opt.value = String(ji);
+            opt.textContent = `Junction J${ji}`;
+            inspectSelect.appendChild(opt);
+        }
+
+        corridorRings[ji] = L.circle([lat, lng], {
+            radius: 34,
+            color: "#00ff66",
+            weight: 3,
+            opacity: 0,
+            fillColor: "#00ff66",
+            fillOpacity: 0,
+            interactive: false,
+        }).addTo(map);
+
+        junctionHubs[ji] = L.circleMarker([lat, lng], {
+            radius: 7,
+            color: "#38bdf8",
+            weight: 1.5,
+            opacity: 0.75,
+            fillColor: "#0f172a",
+            fillOpacity: 0.85,
+        }).addTo(map).bindTooltip(`J${ji}`, { direction: "top" });
+        junctionHubs[ji].on("click", () => selectInspectJunction(ji));
+
+        const group = [];
+        const initialApproach = approachDefs[ji % 4][4];
+        const initialGreenSet = new Set([initialApproach]);
+
+        approachDefs.forEach(([dLat, dLng, rot, isNS, approach]) => {
+            const isGreen  = initialGreenSet.has(approach);
+            const color    = isGreen ? '#00cc44' : '#ff2200';
+            const carCount = Math.floor(Math.random() * 24) + 2;
+
+            const marker = L.marker(
+                [lat + dLat, lng + dLng],
+                { icon: makeArrowIcon(color, rot, carCount), interactive: false, zIndexOffset: 700 }
+            ).addTo(map);
+
+            group.push({ marker, rot, isNS, approach, carCount, isGreen });
+        });
+
+        arrowData.push(group);
+        greenApproachesByJunction.push(initialGreenSet);
+        approachWaits.push({ N: 0, S: 0, E: 0, W: 0 });
+    });
+}
+
+// Simulated queue dynamics — runs always
+function startCarCountTick() {
+    setInterval(() => {
+        arrowData.forEach((group, ji) => {
+            const greenSet = greenApproachesByJunction[ji] || new Set();
+            const waits = approachWaits[ji] || { N: 0, S: 0, E: 0, W: 0 };
+            group.forEach(arrow => {
+                arrow.isGreen = greenSet.has(arrow.approach);
+                if (arrow.isGreen) {
+                    arrow.carCount = Math.max(0, arrow.carCount - 3);
+                    waits[arrow.approach] = 0;
+                } else {
+                    const inflow = Math.random() < 0.7 ? 2 : 1;
+                    arrow.carCount = Math.min(30, arrow.carCount + inflow);
+                    waits[arrow.approach] = arrow.carCount > 0 ? (waits[arrow.approach] || 0) + 1 : 0;
+                }
+                const color = arrow.isGreen ? '#00cc44' : '#ff2200';
+                arrow.marker.setIcon(makeArrowIcon(color, arrow.rot, arrow.carCount));
+            });
+        });
+    }, 1000);
+}
+
+/* ================================================================
+   FAIR DENSITY-BASED 4-APPROACH + GREEN CORRIDOR SIGNAL CONTROL
+=================================================================*/
+
+let junctionPhase       = new Array(junctionCoords.length).fill(0);
+let junctionTimeInPhase = new Array(junctionCoords.length).fill(0);
+
+function computeHeading(lat1, lng1, lat2, lng2) {
+    const dLng = lng2 - lng1;
+    const y = Math.sin(dLng) * Math.cos(lat2);
+    const x = Math.cos(lat1) * Math.sin(lat2) -
+              Math.sin(lat1) * Math.cos(lat2) * Math.cos(dLng);
+    return ((Math.atan2(y, x) * 180 / Math.PI) + 360) % 360;
+}
+
+async function getCorridorSignalActions(ambLat, ambLng, ambHeading, ambActive, remainingRoute, dtSeconds = 1.0) {
+    const junctions = junctionCoords.map(([jLat, jLng], ji) => {
+        const group = arrowData[ji] || [];
+        const byApproach = {};
+        group.forEach(a => { byApproach[a.approach] = a.carCount; });
+        const waits = approachWaits[ji] || { N: 0, S: 0, E: 0, W: 0 };
+
+        return {
+            id:            ji,
+            lat:           jLat,
+            lng:           jLng,
+            n_queue:       byApproach.N ?? 5,
+            s_queue:       byApproach.S ?? 5,
+            e_queue:       byApproach.E ?? 5,
+            w_queue:       byApproach.W ?? 5,
+            n_wait:        waits.N ?? 0,
+            s_wait:        waits.S ?? 0,
+            e_wait:        waits.E ?? 0,
+            w_wait:        waits.W ?? 0,
+            current_phase: junctionPhase[ji],
+            time_in_phase: junctionTimeInPhase[ji],
+        };
+    });
+
+    try {
+        const res = await fetch("http://127.0.0.1:5000/get-corridor-signals", {
+            method:  "POST",
+            headers: { "Content-Type": "application/json" },
+            body:    JSON.stringify({
+                amb_lat:     ambLat,
+                amb_lng:     ambLng,
+                amb_heading: ambHeading,
+                amb_active:  ambActive,
+                dt_s:        dtSeconds,
+                speed_mps:   currentSpeedMps,
+                route_coordinates: remainingRoute,
+                junctions,
+            }),
+        });
+        return await res.json();
+    } catch (err) {
+        console.warn("Corridor API failed, keeping phases:", err);
+        return null;
+    }
+}
+
+function applySignalToJunction(sig) {
+    const ji = sig.id;
+    const group = arrowData[ji];
+    if (!group) return;
+
+    const greenList = Array.isArray(sig.green_approaches) && sig.green_approaches.length > 0
+        ? sig.green_approaches
+        : ((sig.action === 0 || sig.action === 1) ? ["N", "S"] : ["E", "W"]);
+    const greenSet = new Set(greenList);
+    greenApproachesByJunction[ji] = greenSet;
+
+    if (sig.approach_waits) {
+        approachWaits[ji] = { ...sig.approach_waits };
+    }
+
+    group.forEach(arrow => {
+        const shouldBeGreen = greenSet.has(arrow.approach);
+        arrow.isGreen = shouldBeGreen;
+        arrow.marker.setIcon(
+            makeArrowIcon(shouldBeGreen ? '#00cc44' : '#ff2200', arrow.rot, arrow.carCount)
+        );
+    });
+
+    junctionPhase[ji] = sig.action;
+    junctionTimeInPhase[ji] = sig.elapsed_green_s ?? 0;
+    latestSignalsById.set(ji, sig);
+
+    if (junctionHubs[ji]) {
+        const isOverride = sig.mode === "RULE_OVERRIDE" || sig.mode === "RULE_HARD_LOCK";
+        const hubColor = isOverride ? "#00ff66" : (sig.max_wait_triggered ? "#f59e0b" : "#38bdf8");
+        junctionHubs[ji].setStyle({ color: hubColor });
+        const timerLabel = sig.remaining_green_s != null && sig.phase_duration_s != null
+            ? `${Math.ceil(sig.remaining_green_s)}s / ${Math.round(sig.phase_duration_s)}s`
+            : sig.mode;
+        junctionHubs[ji].setTooltipContent(`J${ji} • ${greenList.join("+")} (${timerLabel})`);
+    }
+}
+
+function formatSignalPhaseLabel(sig) {
+    if (!sig) return "--";
+    const activeLabel = APPROACH_NAMES[sig.active_approach] || sig.action_name || "--";
+    if (sig.mode === "RULE_HARD_LOCK") return `${activeLabel} (LOCK)`;
+    if (sig.mode === "RULE_OVERRIDE") return `${activeLabel} (WAVE)`;
+    if (sig.remaining_green_s != null && sig.phase_duration_s != null) {
+        return `${activeLabel} (${Math.ceil(sig.remaining_green_s)}s / ${Math.round(sig.phase_duration_s)}s)`;
+    }
+    return activeLabel;
+}
+
+function renderInspectedJunction() {
+    const sel = document.getElementById("inspectJunctionSelect");
+    const phasePill = document.getElementById("inspectPhasePill");
+    const timerPill = document.getElementById("inspectTimerPill");
+    const fillEl = document.getElementById("inspectProgressFill");
+    const tbody = document.getElementById("scheduleTableBody");
+    if (!sel || !tbody) return;
+
+    const targetId = sel.value === "auto"
+        ? (emergencyActive ? latestNextJunctionId : 0)
+        : Number(sel.value);
+    const sig = latestSignalsById.get(targetId);
+
+    if (!sig) {
+        tbody.innerHTML = '<tr><td colspan="7">Waiting for controller schedule...</td></tr>';
+        return;
+    }
+
+    const activeName = APPROACH_NAMES[sig.active_approach] || sig.active_approach || "--";
+    const isOverride = sig.mode === "RULE_OVERRIDE" || sig.mode === "RULE_HARD_LOCK";
+    phasePill.textContent = `J${sig.id} • Active: ${activeName}`;
+    phasePill.className = `timing-pill ${isOverride ? "override" : (sig.max_wait_triggered ? "max-wait" : "")}`;
+
+    if (isOverride || sig.phase_duration_s == null) {
+        timerPill.textContent = sig.mode === "RULE_HARD_LOCK" ? "Timer: HARD LOCK" : "Timer: GREEN WAVE";
+        fillEl.style.width = "100%";
+    } else {
+        const rem = Math.max(0, sig.remaining_green_s ?? 0);
+        const dur = Math.max(1, sig.phase_duration_s ?? 1);
+        const elapsed = Math.min(dur, sig.elapsed_green_s ?? 0);
+        timerPill.textContent = `Timer: ${rem.toFixed(1)}s left / ${dur.toFixed(1)}s`;
+        fillEl.style.width = `${Math.min(100, Math.round((elapsed / dur) * 100))}%`;
+    }
+
+    const greenSet = new Set(sig.green_approaches || []);
+    const rows = sig.schedule || [];
+    tbody.innerHTML = rows.map(row => {
+        const isGreen = greenSet.has(row.approach);
+        const rowCls = isGreen ? "schedule-row-active" : "";
+        let statusHtml = isGreen
+            ? '<span class="status-badge status-green">GREEN</span>'
+            : '<span class="status-badge status-red">RED</span>';
+        if (row.starvation_boosted) {
+            statusHtml += '<span class="status-badge status-wait">MAX-WAIT</span>';
+        } else if (row.skipped && !isGreen) {
+            statusHtml += '<span class="status-badge status-skip">EMPTY</span>';
+        }
+        const allocText = isGreen && sig.phase_duration_s != null && !isOverride
+            ? `${sig.phase_duration_s.toFixed(1)}s (${Math.max(0, sig.remaining_green_s ?? 0).toFixed(1)}s left)`
+            : (row.skipped ? "0.0s (skipped)" : `${row.green_duration_s.toFixed(1)}s`);
+
+        return `<tr class="${rowCls}">
+            <td>#${row.rank}</td>
+            <td>${row.label} (${row.approach})</td>
+            <td>${statusHtml}</td>
+            <td>${Math.round(row.queue)} cars</td>
+            <td>${row.wait_s.toFixed(1)}s</td>
+            <td>${row.demand_score.toFixed(2)}</td>
+            <td>${allocText}</td>
+        </tr>`;
+    }).join("");
+}
+
+function updateModeDisplay(mode, dist, actionName, waveCount = 0, etaSeconds = null) {
+    const modeEl  = document.getElementById("signalModeText");
+    const distEl  = document.getElementById("signalDistText");
+    const phaseEl = document.getElementById("signalPhaseText");
+    const waveEl  = document.getElementById("signalWaveText");
+    const etaEl   = document.getElementById("signalEtaText");
+
+    const modeLabel = {
+        "DENSITY_FAIR":            "⚖️ Fair Density (4-Approach)",
+        "DENSITY_MAX_WAIT":        "⏳ Max-Wait Fairness Priority",
+        "DENSITY_AMBULANCE_AWARE": "⚖️⚡ Density Align (Green Wave)",
+        "PPO":                     "⚖️ Fair Density (4-Approach)",
+        "PPO_AMBULANCE_AWARE":     "⚖️⚡ Density Align (Green Wave)",
+        "RULE_OVERRIDE":           "📏🚨 Queue Flush Override",
+        "RULE_HARD_LOCK":          "🔒🚨 Hard Green Lock",
+    };
+
+    modeEl.textContent  = modeLabel[mode] || mode;
+    distEl.textContent  = dist < 999 ? `${dist}m` : "All Junctions";
+    phaseEl.textContent = actionName;
+    if (waveEl) waveEl.textContent = `${waveCount} junction${waveCount === 1 ? "" : "s"}`;
+    if (etaEl) etaEl.textContent = etaSeconds == null ? "--" : `${etaSeconds}s`;
+
+    const barColors = {
+        "DENSITY_FAIR":            "#0d1c26",
+        "DENSITY_MAX_WAIT":        "#2d1d08",
+        "DENSITY_AMBULANCE_AWARE": "#332200",
+        "PPO":                     "#0d1c26",
+        "PPO_AMBULANCE_AWARE":     "#332200",
+        "RULE_OVERRIDE":           "#052e16",
+        "RULE_HARD_LOCK":          "#3b0a0a",
+    };
+    document.getElementById("signalModePanel").style.background =
+        barColors[mode] || "#0d1c26";
+}
+
+function updateCorridorRings(signals) {
+    const byId = new Map(signals.map(signal => [signal.id, signal]));
+    corridorRings.forEach((ring, ji) => {
+        const signal = byId.get(ji);
+        const hard = signal && signal.mode === "RULE_HARD_LOCK";
+        const active = signal && signal.mode === "RULE_OVERRIDE";
+        const approaching = signal && (
+            signal.mode === "DENSITY_AMBULANCE_AWARE" || signal.mode === "PPO_AMBULANCE_AWARE"
+        );
+        const color = hard || active ? "#00ff66" : "#ffb000";
+        ring.setStyle({
+            color,
+            fillColor: color,
+            opacity: active || hard || approaching ? 0.95 : 0,
+            fillOpacity: active || hard ? 0.22 : (approaching ? 0.08 : 0),
+            weight: hard ? 5 : 3,
+        });
+    });
+}
+
+function updateCorridorStrip(signals) {
+    const strip = document.getElementById("corridorStrip");
+    const upcoming = signals
+        .filter(s => s.ahead && s.route_distance_m != null)
+        .sort((a, b) => a.route_distance_m - b.route_distance_m)
+        .slice(0, 6);
+
+    if (upcoming.length === 0) {
+        strip.innerHTML = '<span class="junction-chip">No junctions remaining ahead — final hospital approach</span>';
+        return;
+    }
+
+    strip.innerHTML = upcoming.map(s => {
+        let cls = "";
+        let tag = "⚖️ DENSITY";
+        if (s.mode === "RULE_HARD_LOCK") { cls = "hard"; tag = "🔒 LOCK"; }
+        else if (s.mode === "RULE_OVERRIDE") { cls = "override"; tag = "🟢 WAVE"; }
+        else if (s.mode === "DENSITY_AMBULANCE_AWARE" || s.mode === "PPO_AMBULANCE_AWARE") { cls = "aware"; tag = "⚡ ALIGN"; }
+        else if (s.mode === "DENSITY_MAX_WAIT") { cls = "aware"; tag = "⏳ MAX-WAIT"; }
+        const dir = Array.isArray(s.green_approaches) && s.green_approaches.length
+            ? s.green_approaches.join("+")
+            : (s.action === 0 || s.action === 1 ? "NS" : "EW");
+        const rem = s.remaining_green_s != null ? ` • ${Math.ceil(s.remaining_green_s)}s` : "";
+        return `<span class="junction-chip ${cls}">J${s.id} • ${Math.round(s.route_distance_m)}m (${s.eta_s}s) • ${tag} [${dir}${rem}]</span>`;
+    }).join("");
+}
+
+function countQueueClearance(signals) {
+    signals.forEach(signal => {
+        const ji = signal.id;
+        const group = arrowData[ji];
+        if (!group) return;
+        const greenSet = new Set(
+            Array.isArray(signal.green_approaches) && signal.green_approaches.length
+                ? signal.green_approaches
+                : ((signal.action === 0 || signal.action === 1) ? ["N", "S"] : ["E", "W"])
+        );
+        const greenKey = [...greenSet].sort().join(",");
+        const total = group.filter(arrow => greenSet.has(arrow.approach))
+            .reduce((sum, arrow) => sum + arrow.carCount, 0);
+        const previous = lastQueueTotals[ji];
+        if ((signal.mode === "RULE_OVERRIDE" || signal.mode === "RULE_HARD_LOCK") && previous != null) {
+            const previousTotal = previous.greenKey === greenKey ? previous.total : total;
+            const cleared = Math.max(0, previousTotal - total);
+            queueCleared += cleared;
+            timeSavedSeconds += cleared * 2.5;
+        }
+        lastQueueTotals[ji] = { total, greenKey };
+    });
+    const secs = Math.round(timeSavedSeconds);
+    document.getElementById("queueClearedText").textContent = String(queueCleared);
+    document.getElementById("timeSavedText").textContent = `${secs}s`;
+    document.getElementById("impactValue").textContent = `${queueCleared} cars / ${secs}s`;
+}
+
+/* ================================================================
+   ALWAYS-ON FAIR DENSITY-BASED LOOP (STANDBY)
+=================================================================*/
+
+function startStandbyPpoLoop() {
+    stopStandbyPpoLoop();
+    let busy = false;
+    let lastTickMs = Date.now();
+    standbyInterval = setInterval(async () => {
+        if (emergencyActive || busy) return;
+        busy = true;
+        const now = Date.now();
+        const dtSeconds = Math.min(3.0, Math.max(0.5, (now - lastTickMs) / 1000.0));
+        lastTickMs = now;
+        try {
+            const data = await getCorridorSignalActions(
+                ambulanceLat, ambulanceLng, 0, false, [], dtSeconds
+            );
+            if (data && Array.isArray(data.signals)) {
+                data.signals.forEach(sig => applySignalToJunction(sig));
+                const sel = document.getElementById("inspectJunctionSelect");
+                const inspectId = sel && sel.value !== "auto" ? Number(sel.value) : 0;
+                const inspected = latestSignalsById.get(inspectId) || data.signals[0];
+                if (inspected) {
+                    updateModeDisplay(
+                        inspected.mode,
+                        999,
+                        `J${inspected.id}: ${formatSignalPhaseLabel(inspected)}`,
+                        0,
+                        null
+                    );
+                }
+                renderInspectedJunction();
+            }
+        } finally {
+            busy = false;
+        }
+    }, 1000);
+}
+
+function stopStandbyPpoLoop() {
+    if (standbyInterval) {
+        clearInterval(standbyInterval);
+        standbyInterval = null;
+    }
+}
+
+/* ================================================================
+   ANIMATION — SMOOTH GREEN CORRIDOR DEMO
+=================================================================*/
+
+function startAnimation() {
+    stopAnimation();
+
+    let index = 0;
+    let tickCount = 0;
+    let isTicking = false;
+    let lastTickMs = Date.now();
+
+    animationInterval = setInterval(async () => {
+        if (isTicking || isPaused) return;
+        isTicking = true;
+        const now = Date.now();
+        const dtSeconds = Math.min(2.5, Math.max(0.3, (now - lastTickMs) / 1000.0));
+        lastTickMs = now;
+
+        try {
+            if (index >= routeCoordinates.length) {
+                stopAnimation();
+                emergencyActive = false;
+                const btn = document.getElementById("emergencyBtn");
+                btn.textContent = "🚨 Activate Emergency Mode";
+                btn.classList.remove("active");
+                document.getElementById("pauseBtn").disabled = true;
+                document.getElementById("pauseBtn").textContent = "⏸ Pause";
+                document.getElementById("etaValue").textContent = "Arrived 🏥";
+                document.getElementById("routeStatsText").textContent =
+                    "Ambulance arrived safely — signals returning to Fair Density Scheduler";
+                document.getElementById("corridorStrip").innerHTML =
+                    '<span class="junction-chip override">🏁 Arrival complete — all signals released back to Fair Density Scheduler</span>';
+                ambulanceMarker.setIcon(makeAmbulanceIcon(false));
+                startStandbyPpoLoop();
+                return;
+            }
+
+            const [ambLat, ambLng] = routeCoordinates[index];
+            ambulanceLat = ambLat;
+            ambulanceLng = ambLng;
+            ambulanceMarker.setLatLng([ambLat, ambLng]);
+
+            if (remainingRouteLine) {
+                remainingRouteLine.setLatLngs(routeCoordinates.slice(index));
+            }
+
+            // Realistic speed scaled by demo speedMultiplier (~13.9 m/s = 50 km/h)
+            currentSpeedMps = 13.9 * speedMultiplier;
+            updateETA(index);
+
+            let ambHeading = 0;
+            if (index + 1 < routeCoordinates.length) {
+                const [nLat, nLng] = routeCoordinates[index + 1];
+                ambHeading = computeHeading(ambLat, ambLng, nLat, nLng);
+            } else if (index > 0) {
+                const [pLat, pLng] = routeCoordinates[index - 1];
+                ambHeading = computeHeading(pLat, pLng, ambLat, ambLng);
+            }
+
+            const data = await getCorridorSignalActions(
+                ambLat, ambLng, ambHeading, true, routeCoordinates.slice(index), dtSeconds
+            );
+            if (data && Array.isArray(data.signals)) {
+                updateCorridorRings(data.signals);
+                updateCorridorStrip(data.signals);
+                countQueueClearance(data.signals);
+                data.signals.forEach(sig => applySignalToJunction(sig));
+
+                const summary = data.corridor_summary || {};
+                const next = summary.next_junction;
+                if (next) {
+                    latestNextJunctionId = next.id;
+                    const nextFull = latestSignalsById.get(next.id);
+                    updateModeDisplay(
+                        next.mode,
+                        next.distance_m,
+                        formatSignalPhaseLabel(nextFull || next),
+                        summary.active_wave_count || 0,
+                        next.eta_s
+                    );
+                } else {
+                    const fallback = latestSignalsById.get(0) || data.signals[0];
+                    updateModeDisplay(
+                        fallback ? fallback.mode : "DENSITY_FAIR",
+                        999,
+                        fallback ? `J${fallback.id}: ${formatSignalPhaseLabel(fallback)}` : "NORMAL",
+                        0,
+                        null
+                    );
+                }
+                renderInspectedJunction();
+            }
+
+            // Advance smoothly according to demo speed multiplier
+            tickCount += 1;
+            if (speedMultiplier >= 2) {
+                index += 2;
+            } else if (speedMultiplier <= 0.5) {
+                if (tickCount % 2 === 0) index += 1;
+            } else {
+                index += 1;
+            }
+        } finally {
+            isTicking = false;
+        }
+    }, 650);
+}
+
+function stopAnimation() {
+    clearInterval(animationInterval);
+    corridorRings.forEach(ring => ring.setStyle({ opacity: 0, fillOpacity: 0 }));
+}
+
+/* ================================================================
+   INIT
+=================================================================*/
+
+initTrafficArrows();
+startCarCountTick();
+startStandbyPpoLoop();
+
+</script>
+
+</body>
+</html>

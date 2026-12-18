@@ -1,0 +1,35 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+venv/
+.venv/
+env/
+ENV/
+**/venv/
+**/.venv/
+.pytest_cache/
+.ipynb_checkpoints/
+
+# Node.js / Vite
+node_modules/
+**/node_modules/
+**/dist/
+**/.vite/
+npm-debug.log*
+
+# Environment & Secrets
+.env
+.env.*
+!.env.example
+
+# Runtime media, uploads, archives & OS files
+TrafficVoilationMonitoring-main/backend/uploads/
+TrafficVoilationMonitoring-main/processed_videos/
+TrafficVoilationMonitoring-main/input/
+TrafficVoilationMonitoring-main/dashboard.zip
+*.log
+.DS_Store
+Thumbs.db
