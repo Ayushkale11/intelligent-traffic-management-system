@@ -124,6 +124,40 @@
             Note: Approach queue counts are simulated locally in the browser; schedule durations and max-wait fairness are computed by the backend controller.
         </div>
     </div>
+
+    <div class="hud-card" style="grid-column: 1 / -1;">
+        <div class="timing-header">
+            <h4 style="margin:0;">Connected Modules: Camera Demand Feed &amp; Signal-Aware E-Challans</h4>
+            <div class="timing-controls">
+                <label class="btn-secondary">
+                    Upload J0 clip
+                    <input type="file" accept="video/*" hidden onchange="if (this.files[0]) syncCameraDemand(0, this.files[0]); this.value = '';">
+                </label>
+                <button id="syncCameraBtn" class="btn-secondary" onclick="syncCameraDemand(0)">
+                    📷 Analyze Sample Clip (J0)
+                </button>
+                <button id="toggleCameraBtn" class="btn-secondary" onclick="toggleCameraDemand(0)" disabled>
+                    ⏸ Disable Camera Feed
+                </button>
+                <a class="link-btn" href="http://localhost:5173/" target="_blank" rel="noreferrer">🎥 Violation Upload</a>
+                <a class="link-btn" href="http://localhost:5174/" target="_blank" rel="noreferrer">🛡️ Admin Dashboard</a>
+            </div>
+        </div>
+        <div class="integration-grid">
+            <div class="integration-box">
+                <div class="hud-sub"><strong>1. Vehicle Counting &rarr; Signal Demand (J0)</strong></div>
+                <div class="hud-big" id="cameraFeedValue" style="font-size:16px;margin-top:4px;">Simulated Browser Queues</div>
+                <div class="hud-sub" id="cameraFeedSub">Click "Analyze Sample Clip (J0)" to run YOLO + ByteTrack on traffic footage and feed real N/S/E/W counts into J0.</div>
+            </div>
+            <div class="integration-box">
+                <div class="hud-sub"><strong>2. Signal-Aware Enforcement &amp; E-Challans</strong></div>
+                <div class="hud-big" id="enforcementSummaryValue" style="font-size:16px;margin-top:4px;">Checking enforcement API...</div>
+                <div class="corridor-strip" id="recentViolationsStrip">
+                    <span class="junction-chip">Waiting for MongoDB violation telemetry...</span>
+                </div>
+            </div>
+        </div>
+    </div>
 </div>
 
 <script src="https://unpkg.com/leaflet/dist/leaflet.js"></script>
@@ -673,6 +707,7 @@ function startCarCountTick() {
             const greenSet = greenApproachesByJunction[ji] || new Set();
             const waits = approachWaits[ji] || { N: 0, S: 0, E: 0, W: 0 };
             group.forEach(arrow => {
+                if (latestSignalsById.get(ji)?.camera_approaches?.includes(arrow.approach)) return;
                 arrow.isGreen = greenSet.has(arrow.approach);
                 if (arrow.isGreen) {
                     arrow.carCount = Math.max(0, arrow.carCount - 3);
@@ -763,6 +798,13 @@ function applySignalToJunction(sig) {
 
     if (sig.approach_waits) {
         approachWaits[ji] = { ...sig.approach_waits };
+    }
+    if (sig.demand_source && sig.demand_source.startsWith("camera:") && sig.approach_queues) {
+        group.forEach(arrow => {
+            if (sig.camera_approaches?.includes(arrow.approach)) {
+                arrow.carCount = Math.round(sig.approach_queues[arrow.approach]);
+            }
+        });
     }
 
     group.forEach(arrow => {
@@ -860,6 +902,15 @@ function renderInspectedJunction() {
             <td>${allocText}</td>
         </tr>`;
     }).join("");
+
+    const noteEl = document.getElementById("scheduleNoteText");
+    if (noteEl) {
+        if (sig.demand_source && sig.demand_source.startsWith("camera:")) {
+            noteEl.textContent = `Source: CAMERA DEMAND (${sig.demand_source.slice(7)}) — J${sig.id} approach queues are driven by YOLOv8 + ByteTrack vehicle detection.`;
+        } else {
+            noteEl.textContent = "Note: Approach queue counts are simulated locally in the browser; schedule durations and max-wait fairness are computed by the backend controller.";
+        }
+    }
 }
 
 function updateModeDisplay(mode, dist, actionName, waveCount = 0, etaSeconds = null) {
@@ -1135,12 +1186,132 @@ function stopAnimation() {
 }
 
 /* ================================================================
+   CONNECTED MODULES: CAMERA DEMAND & ENFORCEMENT OVERVIEW
+=================================================================*/
+
+let cameraFeedEnabled = false;
+
+async function syncCameraDemand(junctionId = 0, clip = null) {
+    const btn = document.getElementById("syncCameraBtn");
+    const statusEl = document.getElementById("cameraFeedValue");
+    const subEl = document.getElementById("cameraFeedSub");
+    if (btn) btn.disabled = true;
+    if (statusEl) statusEl.textContent = "Analyzing traffic footage (YOLO + ByteTrack)...";
+    try {
+        const body = new FormData();
+        body.append("junction_id", junctionId);
+        if (clip) body.append("video", clip);
+        const res = await fetch("http://127.0.0.1:5002/analyze_demand", { method: "POST", body });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+        await refreshIntegrationOverview();
+    } catch (err) {
+        if (statusEl) statusEl.textContent = "Camera demand sync failed";
+        if (subEl) subEl.textContent = `${err.message} (Ensure video processor on :5002 is running)`;
+    } finally {
+        if (btn) btn.disabled = false;
+    }
+}
+
+async function toggleCameraDemand(junctionId = 0) {
+    const toggleBtn = document.getElementById("toggleCameraBtn");
+    const nextEnabled = !cameraFeedEnabled;
+    try {
+        const res = await fetch("http://127.0.0.1:5000/camera-demand/toggle", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ junction_id: junctionId, enabled: nextEnabled }),
+        });
+        if (!res.ok) return;
+        cameraFeedEnabled = nextEnabled;
+        if (toggleBtn) {
+            toggleBtn.textContent = cameraFeedEnabled ? "⏸ Disable Camera Feed" : "▶ Enable Camera Feed";
+        }
+        if (!cameraFeedEnabled) {
+            document.getElementById("cameraFeedValue").textContent = "Simulated Browser Queues (Camera Paused)";
+        }
+        refreshIntegrationOverview();
+    } catch (err) {
+        console.warn("Failed to toggle camera demand:", err);
+    }
+}
+
+async function refreshIntegrationOverview() {
+    try {
+        const res = await fetch("http://127.0.0.1:5000/integration/overview");
+        if (!res.ok) return;
+        const data = await res.json();
+
+        const feed = (data.camera_feeds || {})["0"];
+        if (feed) {
+            cameraFeedEnabled = Boolean(feed.enabled);
+            const toggleBtn = document.getElementById("toggleCameraBtn");
+            if (toggleBtn) {
+                toggleBtn.disabled = false;
+                toggleBtn.textContent = feed.enabled ? "⏸ Disable Camera Feed" : "▶ Enable Camera Feed";
+            }
+            if (feed.active && feed.queues) {
+                const q = feed.queues;
+                document.getElementById("cameraFeedValue").textContent =
+                    `CAMERA DEMAND: N=${q.N ?? 0} | S=${q.S ?? 0} | E=${q.E ?? 0} | W=${q.W ?? 0}`;
+                document.getElementById("cameraFeedSub").textContent =
+                    `Source: ${feed.source} (${feed.age_s}s ago). Estimated waits: ` +
+                    Object.entries(feed.waits || {}).map(([a, w]) => `${a} ${w}s`).join(" | ");
+            } else {
+                document.getElementById("cameraFeedValue").textContent = "Simulated Browser Queues";
+                document.getElementById("cameraFeedSub").textContent = feed.enabled
+                    ? "Camera data expired. Refresh the sample or reconnect the camera."
+                    : "Camera feed paused.";
+            }
+        } else if (!document.getElementById("syncCameraBtn").disabled) {
+            document.getElementById("toggleCameraBtn").disabled = true;
+            document.getElementById("cameraFeedValue").textContent = "Simulated Browser Queues";
+            document.getElementById("cameraFeedSub").textContent = "Analyze the sample clip or start a camera feed.";
+        }
+
+        const enf = data.enforcement || {};
+        const sumEl = document.getElementById("enforcementSummaryValue");
+        const stripEl = document.getElementById("recentViolationsStrip");
+        if (!enf.available || !enf.summary) {
+            if (sumEl) sumEl.textContent = "Enforcement backend (:3000) offline";
+            if (stripEl) stripEl.innerHTML = '<span class="junction-chip">Start Express backend on :3000 to view e-challans</span>';
+            return;
+        }
+
+        const s = enf.summary;
+        if (sumEl) {
+            sumEl.textContent = `${s.total_violations} Total • ${s.helmet_violations} Helmet • ${s.red_light_violations} Red-Light • ${s.unpaid_penalties} Unpaid`;
+        }
+        const recent = enf.recent || [];
+        if (stripEl) {
+            stripEl.replaceChildren();
+            for (const v of recent.slice(0, 4)) {
+                const chip = document.createElement("span");
+                chip.className = "junction-chip " + (v.violation_type === "Red Light Violation" ? "hard" : "aware");
+                chip.textContent = `${v.numberplate} | ${v.violation_type} | ${v.junction_id} [${v.signal_state}] | ${v.review_status}`;
+                stripEl.append(chip);
+            }
+            if (!recent.length) stripEl.textContent = "No violations recorded yet";
+        }
+    } catch (err) {
+        document.getElementById("cameraFeedValue").textContent = "Controller offline";
+        document.getElementById("cameraFeedSub").textContent = "Camera status unavailable";
+        document.getElementById("toggleCameraBtn").disabled = true;
+        document.getElementById("enforcementSummaryValue").textContent = "Enforcement status unavailable";
+        document.getElementById("recentViolationsStrip").replaceChildren();
+        console.warn("Integration overview refresh failed:", err);
+    }
+}
+
+/* ================================================================
    INIT
 =================================================================*/
 
 initTrafficArrows();
 startCarCountTick();
 startStandbyPpoLoop();
+refreshIntegrationOverview();
+setInterval(refreshIntegrationOverview, 4000);
 
 </script>
 

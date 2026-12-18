@@ -1,23 +1,50 @@
 # Intelligent Traffic Management System
 
-A traffic management prototype for **density-based signal control, ambulance green corridors, and helmet-violation e-challans**. The traffic dashboard simulates a multi-junction network on a map of downtown Atlanta. Each junction selects its normal green direction from local traffic demand. When an ambulance trip starts, signals along its route can give it temporary priority.
+A traffic management prototype for **density-based signal control, ambulance green corridors, and helmet and red-light enforcement**. The traffic dashboard simulates a multi-junction network on a map of downtown Atlanta. Each junction selects its normal green direction from local traffic demand. When an ambulance trip starts, signals along its route can give it temporary priority.
 
 ## What you can demonstrate
 
 | Component | Input | What you see |
 | --- | --- | --- |
-| Adaptive signals | Simulated queues and waiting conditions on four approaches | A north–south or east–west green phase for each junction |
+| Adaptive signals | Camera or simulated demand on four approaches | A timed green phase for the selected approach |
 | Ambulance green corridor | Selected hospital, driving route, simulated ambulance position and speed | Upcoming junctions clearing queues, holding green and returning to normal after passage |
 | Vehicle detection and counting | Recorded traffic video and four regions marked on the first frame | An annotated video with current occupancy and cumulative entries |
 | Helmet enforcement and penalties | Uploaded traffic images or video | Rider-to-plate matching, plate text and evidence; qualifying video detections generate e-challans for review |
 
-**Current integration:** The controller uses simulated queues. The counting notebook processes recorded footage separately. For roadside deployment, the intended input is camera-derived demand calibrated for each approach. The helmet-enforcement application has its own upload interface and administrator dashboard.
+## Run the connected demo
+
+Use Python 3.11 with Flask, flask-cors, requests, NumPy, OpenCV, ultralytics, lap, torch and EasyOCR. Install FFmpeg and start local MongoDB. Run each command in a separate terminal from the repository root. Install Node dependencies with `npm install` in the three Node project directories on first use.
+
+```powershell
+python "Green Corridor/Vichaar2/backend/app.py"
+python -m http.server 5500 --bind 127.0.0.1 --directory "Green Corridor/Vichaar2/frontend"
+python TrafficVoilationMonitoring-main/forvideo.py
+node TrafficVoilationMonitoring-main/backend/index.js
+npm --prefix TrafficVoilationMonitoring-main/frontend run dev
+npm --prefix TrafficVoilationMonitoring-main/dashboard run dev
+```
+
+Open the [corridor dashboard](http://127.0.0.1:5500/dashboard.html) and keep it running. Use **Upload J0 clip** for your own video or **Analyze Sample Clip** for the optional local file `TrafficVoilationMonitoring-main/input/traffic (1).mp4`. These buttons analyze the first 45 frames with a stride of three. For a continuous webcam feed, run the following from the root.
+
+```powershell
+python VD/camera_demand.py --video 0 --junction-id 0 --continuous
+```
+
+Use a stream URL or video path in place of the webcam index. Calibrate with `--rois polygons.json`. Supply a JSON object keyed by N, S, E and W, each containing a polygon of normalized [x, y] pairs. The example polygons in `VD/camera_demand.py` assume an overhead view. Check the orientation and exclude outbound lanes before relying on counts.
 
 ## Density-based signal control
 
-The demo represents vehicle density using the number of vehicles queued on each approach. In standby mode, the dashboard sends the state of each junction to the Flask backend approximately every 1.6 seconds. The active policy, `ppo_v2.zip`, was trained using Proximal Policy Optimization (PPO) in SUMO. The browser demo generates the queues used during playback.
+The YOLOv8 and ByteTrack service estimates occupancy from vehicle bottom centers. Wait time is the longest continuous nearly stationary track on each approach, using a movement tolerance of 1% of frame height. The service posts `junction_id`, `queues` and `waits` to `POST /get-corridor-signals`. The compatibility endpoint `/camera-demand` accepts the same measurements.
 
-The policy evaluates each junction independently using ten inputs: four queue counts, four waiting indicators, the current green direction and the time spent in that phase. It selects north–south or east–west green. Selecting the current direction again keeps it green for another update.
+A camera update stores observations. The next dashboard tick applies them alongside route data, so the camera cannot advance the clock twice or override ambulance priority. The controller ranks approaches by queue and wait and limits starvation. Uncovered approaches use simulated demand. Pausing a feed or going 120 seconds without an update restores simulation.
+
+## Signal-aware enforcement
+
+Select the junction and approach in [Violation Upload](http://localhost:5173). Use single-approach footage and set the horizontal stop line and travel direction. Auto checks `/signal-state/J0?approach=N` for the selected location about once per second during processing. Missing signals or signals older than five seconds disable crossing detection. Manual RED and GREEN apply to the whole clip.
+
+A track must cross in the selected direction on consecutive analyzed frames under red. Unreadable plates remain in the video results. Identified red-light candidates go to admin review without a fine or SMS. Verify the signal at capture time before approval. Live polling cannot reconstruct historical phases.
+
+The corridor dashboard polls `/integration/overview` every four seconds. Express shares the statistics logic from the protected `/api/stats` endpoint through `/api/public-summary` with masked recent plates. Use the admin dashboard for full evidence. Run `python -m unittest -v test_traffic_integration` for regression checks.
 
 ## Ambulance green corridor
 
@@ -47,7 +74,7 @@ For example, on the documented 540-frame clip, the final frame showed **4 and 1*
 1. **Upload footage.** The image and video services detect people, two-wheelers, helmet status and registration plates using YOLOv8 models.
 2. **Match the rider to a plate.** The processor associates a helmetless detection with its rider and two-wheeler region, then looks for that vehicle’s plate inside or just below the region.
 3. **Read and retain evidence.** The processor crops the plate from the full-resolution source, enlarges and enhances it, reads the registration with EasyOCR, and consolidates repeated readings across frames.
-4. **Create the e-challan.** For qualifying video detections, the application saves a MongoDB record with a penalty reference, timestamp, registration reading, plate crop, annotated frame and video reference. SMS notification is optional.
+4. **Create the e-challan.** For qualifying helmet detections, the application saves a MongoDB record with a penalty reference, timestamp, registration reading, plate crop, annotated frame and video reference. SMS notification is optional.
 5. **Review and track the record.** An administrator can inspect the evidence, correct the plate text, approve or reject the e-challan, mark a fine as paid and export filtered records to CSV. Payment status is entered by an administrator.
 
 ## Where to start
@@ -67,7 +94,7 @@ The paths below are relative to each component’s own project directory.
 
 ## Next steps
 
-- Calibrate camera regions for each approach, estimate queue and waiting values from tracked vehicles, and connect those measurements to the signal controller.
+- Validate camera regions and wait estimates against field observations.
 - Compare fixed-time signals, local PPO, and PPO with ambulance priority under the same traffic arrivals and ambulance route. Measure ambulance trip time alongside delay on opposing approaches.
 - Evaluate vehicle counts against manually counted footage and verify complete rider-to-plate matches against labelled examples.
 

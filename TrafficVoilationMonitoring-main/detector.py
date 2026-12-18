@@ -186,7 +186,7 @@ def _read_plate_ocr(src_img, box_on_proc, proc_shape):
     return plate_text, crop_b64
 
 
-def _run_frame_detectors(proc_img, models):
+def _run_frame_detectors(proc_img, models, vehicle_result=None):
     """Run loaded YOLO models on `proc_img` and normalize detections."""
     h, w = proc_img.shape[:2]
     riders = []
@@ -219,8 +219,8 @@ def _run_frame_detectors(proc_img, models):
 
     persons = []
     two_wheelers = []
-    if "vehicle" in models:
-        vres = models["vehicle"](proc_img, conf=0.35, verbose=False)[0]
+    if vehicle_result is not None or "vehicle" in models:
+        vres = vehicle_result if vehicle_result is not None else models["vehicle"](proc_img, conf=0.35, verbose=False)[0]
         if vres.boxes is not None:
             for box in vres.boxes:
                 conf = float(box.conf[0])
@@ -347,13 +347,14 @@ def _record_unique_plate(collection, item):
     if not text:
         return
     for existing in collection:
-        if existing["plate_text"] == text:
+        if existing.get("violation_type") == item.get("violation_type") and existing["plate_text"] == text:
             if item["confidence"] > existing["confidence"]:
                 existing.update(item)
             return
     for existing in collection:
         if (
-            len(text) >= 5
+            existing.get("violation_type") == item.get("violation_type")
+            and len(text) >= 5
             and len(existing["plate_text"]) >= 5
             and SequenceMatcher(None, existing["plate_text"], text).ratio() >= 0.78
         ):
@@ -453,9 +454,37 @@ def _format_timestamp(frame_idx, fps):
     return f"{mins:02d}:{rem:05.2f}"
 
 
-def process_video_file(input_path, output_path, max_width=1280, frame_stride=2, ocr_stride=6):
-    """Process an input video file, detect violations & plates with OCR, and write H.264 MP4."""
+def _match_vehicle_plate(vehicle_box, plates, w, h):
+    """Find best license plate inside or just below a violating vehicle bounding box."""
+    search_region = _expand_box(vehicle_box, 0.12, 0.05, 0.2, w, h)
+    best_plate = None
+    best_score = 0.0
+    for p_box, p_conf in plates:
+        overlap = _intersection_ratio_small(p_box, search_region)
+        if overlap > 0.25 and p_conf > best_score:
+            best_score = p_conf
+            best_plate = (p_box, p_conf)
+    return best_plate
+
+
+def process_video_file(
+    input_path,
+    output_path,
+    max_width=1280,
+    frame_stride=2,
+    ocr_stride=6,
+    signal_state="GREEN",
+    junction_id="J0",
+    stop_line_ratio=0.85,
+    signal_provider=None,
+    direction="down",
+):
+    """Process an input video file, detect helmet & red-light violations + plates, and write H.264 MP4."""
     models = get_models()
+    # Keep tracker state private to this recording, including with custom helmet weights.
+    tracker = None
+    if signal_provider or str(signal_state).upper() == "RED":
+        tracker = YOLO(VEHICLE_WEIGHTS if os.path.exists(VEHICLE_WEIGHTS) else "yolov8n.pt")
     cap = cv2.VideoCapture(input_path)
     if not cap.isOpened():
         raise ValueError(f"Unable to open video file: {input_path}")
@@ -477,6 +506,11 @@ def process_video_file(input_path, output_path, max_width=1280, frame_stride=2, 
         out_w = src_w - (src_w % 2)
         out_h = src_h - (src_h % 2)
 
+    normalized_signal = str(signal_state or "GREEN").strip().upper()
+    if normalized_signal not in ("RED", "GREEN"):
+        normalized_signal = "UNKNOWN"
+    stop_line_y = int(out_h * float(stop_line_ratio))
+
     raw_output_path = output_path + ".raw.mp4"
     writer = cv2.VideoWriter(
         raw_output_path,
@@ -492,6 +526,8 @@ def process_video_file(input_path, output_path, max_width=1280, frame_stride=2, 
     last_violation_count = 0
     violations = []
     observed_plates = []
+    prev_vehicle_y = {}
+    crossed_track_ids = set()
     frame_idx = 0
 
     try:
@@ -507,11 +543,24 @@ def process_video_file(input_path, output_path, max_width=1280, frame_stride=2, 
             )
 
             if frame_idx % frame_stride == 0:
-                riders, with_helmets, without_helmets, plates, draw_items = _run_frame_detectors(proc_frame, models)
+                if signal_provider:
+                    current = signal_provider()
+                    if current != normalized_signal:
+                        prev_vehicle_y.clear()
+                    normalized_signal = current
+                vehicle_result = None
+                if tracker is not None:
+                    vehicle_result = tracker.track(
+                        proc_frame, persist=True, tracker="bytetrack.yaml",
+                        conf=0.35, classes=list(TRAFFIC_CLASSES), verbose=False,
+                    )[0]
+                riders, with_helmets, without_helmets, plates, draw_items = _run_frame_detectors(
+                    proc_frame, models, vehicle_result
+                )
                 matched_violations, matched_plate_indices = _match_violations(
                     without_helmets, riders, plates, proc_frame.shape
                 )
-                last_draw_items = draw_items
+                last_draw_items = list(draw_items)
                 last_violation_count = len(matched_violations)
                 timestamp = _format_timestamp(frame_idx, fps)
 
@@ -522,9 +571,12 @@ def process_video_file(input_path, output_path, max_width=1280, frame_stride=2, 
                         plate_text, plate_b64 = _read_plate_ocr(src_frame, mv["plate_box"], proc_frame.shape)
                         if plate_text:
                             if frame_evidence_b64 is None:
-                                frame_evidence_b64 = _encode_evidence_frame(proc_frame, draw_items)
+                                frame_evidence_b64 = _encode_evidence_frame(proc_frame, last_draw_items)
                             _record_unique_plate(violations, {
                                 "violation_type": "Without Helmet",
+                                "vehicle_class": "motorcycle",
+                                "signal_state": normalized_signal,
+                                "junction_id": str(junction_id),
                                 "plate_text": plate_text,
                                 "frame": frame_idx,
                                 "timestamp": timestamp,
@@ -533,6 +585,61 @@ def process_video_file(input_path, output_path, max_width=1280, frame_stride=2, 
                                 "evidence_image": frame_evidence_b64,
                             })
 
+                # Signal-aware stop-line enforcement when traffic signal is RED
+                if normalized_signal == "RED" and vehicle_result is not None:
+                    boxes = vehicle_result.boxes
+                    previous, prev_vehicle_y = prev_vehicle_y, {}
+                    if boxes is not None and boxes.id is not None:
+                        for xyxy, cls_id, tid_val, conf_val in zip(
+                            boxes.xyxy.cpu().tolist(),
+                            boxes.cls.cpu().tolist(),
+                            boxes.id.cpu().tolist(),
+                            boxes.conf.cpu().tolist(),
+                        ):
+                            if int(cls_id) not in (1, 2, 3, 5, 7):
+                                continue
+                            tid = int(tid_val)
+                            vbox = tuple(int(v) for v in xyxy)
+                            bottom_y = vbox[3]
+                            prev_y = previous.get(tid)
+                            prev_vehicle_y[tid] = bottom_y
+                            vname = TRAFFIC_CLASSES.get(int(cls_id), ("vehicle", (0, 200, 0)))[0]
+
+                            if (
+                                prev_y is not None
+                                and tid not in crossed_track_ids
+                                and (
+                                    (direction == "down" and prev_y < stop_line_y <= bottom_y)
+                                    or (direction == "up" and prev_y > stop_line_y >= bottom_y)
+                                )
+                            ):
+                                crossed_track_ids.add(tid)
+                                last_violation_count += 1
+                                last_draw_items.append((vbox, f"RED LIGHT VIOLATION #{tid}", (0, 0, 255)))
+                                plate_match = _match_vehicle_plate(vbox, plates, out_w, out_h)
+                                plate_text = ""
+                                plate_b64 = ""
+                                p_conf = float(conf_val)
+                                if plate_match is not None:
+                                    p_box, p_conf = plate_match
+                                    plate_text, plate_b64 = _read_plate_ocr(src_frame, p_box, proc_frame.shape)
+                                evidence = proc_frame.copy()
+                                cv2.line(evidence, (0, stop_line_y), (out_w, stop_line_y), (0, 0, 255), 2)
+                                frame_evidence_b64 = _encode_evidence_frame(evidence, last_draw_items)
+                                violations.append({
+                                    "violation_type": "Red Light Violation",
+                                    "vehicle_class": vname,
+                                    "signal_state": "RED",
+                                    "junction_id": str(junction_id),
+                                    "tracking_id": str(tid),
+                                    "plate_text": plate_text,
+                                    "frame": frame_idx,
+                                    "timestamp": timestamp,
+                                    "confidence": round(p_conf, 2),
+                                    "plate_image": plate_b64,
+                                    "evidence_image": frame_evidence_b64,
+                                })
+
                 if frame_idx % ocr_stride == 0:
                     for p_idx, (p_box, p_conf) in enumerate(plates):
                         if p_idx in matched_plate_indices or p_conf < 0.50:
@@ -540,7 +647,7 @@ def process_video_file(input_path, output_path, max_width=1280, frame_stride=2, 
                         plate_text, plate_b64 = _read_plate_ocr(src_frame, p_box, proc_frame.shape)
                         if plate_text:
                             if frame_evidence_b64 is None:
-                                frame_evidence_b64 = _encode_evidence_frame(proc_frame, draw_items)
+                                frame_evidence_b64 = _encode_evidence_frame(proc_frame, last_draw_items)
                             _record_unique_plate(observed_plates, {
                                 "plate_text": plate_text,
                                 "frame": frame_idx,
@@ -553,11 +660,23 @@ def process_video_file(input_path, output_path, max_width=1280, frame_stride=2, 
             for box, label, color in last_draw_items:
                 _draw_box(proc_frame, box, label, color)
 
-            hud = (
-                f"Violations: {len(violations)} (Frame: {last_violation_count}) | "
-                f"Observed Plates: {len(observed_plates)}"
+            line_color = {"RED": (0, 0, 255), "GREEN": (0, 220, 100)}.get(normalized_signal, (160, 160, 160))
+            cv2.line(proc_frame, (0, stop_line_y), (out_w, stop_line_y), line_color, 2)
+            cv2.putText(
+                proc_frame,
+                f"STOP LINE | {junction_id} SIGNAL: {normalized_signal}",
+                (16, max(24, stop_line_y - 10)),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.65,
+                line_color,
+                2,
             )
-            cv2.putText(proc_frame, hud, (16, 32), cv2.FONT_HERSHEY_SIMPLEX, 0.75, (0, 255, 255), 2)
+
+            hud = (
+                f"{junction_id} [{normalized_signal}] | Violations: {len(violations)} "
+                f"(Frame: {last_violation_count}) | Observed Plates: {len(observed_plates)}"
+            )
+            cv2.putText(proc_frame, hud, (16, 32), cv2.FONT_HERSHEY_SIMPLEX, 0.72, (0, 255, 255), 2)
             writer.write(proc_frame)
             frame_idx += 1
     finally:
@@ -577,6 +696,8 @@ def process_video_file(input_path, output_path, max_width=1280, frame_stride=2, 
         "fps": round(fps, 2),
         "duration_seconds": round(frame_idx / max(1.0, fps), 2),
         "mode": models["mode"],
+        "signal_state": normalized_signal,
+        "junction_id": str(junction_id),
         "violations": violations,
         "observed_plates": observed_plates,
     }

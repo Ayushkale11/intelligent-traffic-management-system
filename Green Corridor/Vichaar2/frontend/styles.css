@@ -355,6 +355,35 @@ button:disabled {
     color: #7c93aa;
 }
 
+.link-btn {
+    display: inline-block;
+    padding: 6px 10px;
+    border-radius: 6px;
+    border: 1px solid #2b3d52;
+    background: #182330;
+    color: #7dd3fc;
+    font-size: 12px;
+    font-weight: 600;
+    text-decoration: none;
+}
+
+.link-btn:hover {
+    background: #213042;
+}
+
+.integration-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+    gap: 12px;
+}
+
+.integration-box {
+    background: #0f1721;
+    border: 1px solid #1e2d3d;
+    border-radius: 8px;
+    padding: 10px 12px;
+}
+
 .eta-panel {
     display: none;
 }

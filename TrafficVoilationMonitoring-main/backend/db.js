@@ -59,6 +59,14 @@ let UserSchema = new mongoose.Schema({
         type: String,
         default: 'Junction 1'
     },
+    signal_state: {
+        type: String,
+        default: 'n/a'
+    },
+    vehicle_tracking_id: {
+        type: String,
+        default: ''
+    },
     timestamp: {
         type: String,
         default: ''

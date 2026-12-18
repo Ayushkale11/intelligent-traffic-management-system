@@ -11,7 +11,14 @@ const path = require('path');
 const app = express();
 app.use(express.json({ limit: '25mb' }));
 app.use(cors({
-    origin: ['http://localhost:5173', 'http://localhost:5174', 'http://127.0.0.1:5173', 'http://127.0.0.1:5174'],
+    origin: [
+        'http://localhost:5173',
+        'http://localhost:5174',
+        'http://localhost:5500',
+        'http://127.0.0.1:5173',
+        'http://127.0.0.1:5174',
+        'http://127.0.0.1:5500'
+    ],
     credentials: true
 }));
 
@@ -91,6 +98,7 @@ function isValidPlate(numberplate) {
     const trimmed = String(numberplate).trim();
     return (
         trimmed.length >= 4 &&
+        !/^RLV-TRK-/i.test(trimmed) &&
         !trimmed.startsWith('No number plate') &&
         !trimmed.startsWith('Fallback model') &&
         trimmed !== 'Plate unreadable'
@@ -134,8 +142,8 @@ function toDashboardViolation(doc) {
         ocr_consensus_agreement: 1,
         ocr_engine: 'EasyOCR',
         plate_detection_confidence: conf,
-        vehicle_tracking_id: doc.frame != null ? String(doc.frame) : '—',
-        signal_state: 'n/a',
+        vehicle_tracking_id: doc.vehicle_tracking_id || (doc.frame != null ? String(doc.frame) : '—'),
+        signal_state: doc.signal_state || 'n/a',
         crossing_confirmed: true,
         evidence_status: hasPlateImg ? 'complete' : 'plate_text_only',
         required_evidence_complete: true,
@@ -165,6 +173,9 @@ async function createChallanRecord({
     phonenumber = '',
     violationType = 'Without Helmet',
     vehicle_class = 'vehicle',
+    junction_id = 'Junction 1',
+    signal_state = 'n/a',
+    vehicle_tracking_id = '',
     timestamp = '',
     frame = null,
     confidence = null,
@@ -178,7 +189,11 @@ async function createChallanRecord({
         return { dbStatus: 'skipped', smsStatus: 'skipped', msg: 'Valid number plate is required', r: 0 };
     }
 
-    const existing = await User.findOne({ numberplate: cleanPlate });
+    const match = { numberplate: cleanPlate, violationType };
+    if (violationType === 'Red Light Violation' && videoId) {
+        Object.assign(match, { videoId, vehicle_tracking_id });
+    }
+    const existing = await User.findOne(match);
     if (existing) {
         // Enrich missing images/video if newly available
         let updated = false;
@@ -193,7 +208,9 @@ async function createChallanRecord({
     const violationId = makeViolationId();
     const penaltyRef = `SIM-${violationId.replace(/^CHL-/, '')}`;
     const recipient = phonenumber || defaultPhone;
-    const isAuto = source === 'video';
+    // A live signal sampled during playback cannot establish the capture-time phase.
+    const needsReview = violationType === 'Red Light Violation';
+    const isAuto = source === 'video' && !needsReview;
 
     const plate = new User({
         violation_id: violationId,
@@ -204,6 +221,9 @@ async function createChallanRecord({
         phonenumber: recipient,
         violationType,
         vehicle_class,
+        junction_id,
+        signal_state,
+        vehicle_tracking_id,
         camera_id: source === 'image' ? 'Image Upload' : 'Video Camera',
         timestamp,
         frame,
@@ -215,7 +235,7 @@ async function createChallanRecord({
         review_status: isAuto ? 'approved' : 'pending_review',
         payment_status: 'unpaid',
         penalty: {
-            reference: penaltyRef,
+            reference: needsReview ? '' : penaltyRef,
             fine_amount: fineAmount,
             payment_status: 'unpaid',
             auto_generated: isAuto,
@@ -224,6 +244,9 @@ async function createChallanRecord({
     });
     await plate.save();
 
+    if (needsReview) {
+        return { dbStatus: 'pending_review', smsStatus: 'skipped', msg: 'Verify crossing and signal timing', r: 1, violation_id: violationId };
+    }
     if (!client || !twilioFrom || !recipient) {
         return {
             dbStatus: 'saved',
@@ -334,6 +357,12 @@ app.post('/predict', upload.single('video'), async (req, res) => {
 
         const form = new FormData();
         form.append('video', fs.createReadStream(uploadedPath), req.file.originalname);
+        if (req.body?.signal_state) form.append('signal_state', String(req.body.signal_state));
+        if (req.body?.junction_id) form.append('junction_id', String(req.body.junction_id));
+        for (const field of ['direction', 'stop_line_ratio']) {
+            if (req.body?.[field]) form.append(field, String(req.body[field]));
+        }
+        if (req.body?.approach) form.append('approach', String(req.body.approach));
 
         const response = await axios.post('http://127.0.0.1:5002/process_video', form, {
             headers: {
@@ -345,12 +374,17 @@ app.post('/predict', upload.single('video'), async (req, res) => {
         });
 
         const data = response.data;
+        const recipientPhone = req.body?.phonenumber ? String(req.body.phonenumber).trim() : '';
         const enrichedViolations = [];
         for (const v of (data.violations || [])) {
             const challanResult = await createChallanRecord({
                 numberplate: v.plate_text,
+                phonenumber: recipientPhone,
                 violationType: v.violation_type || 'Without Helmet',
-                vehicle_class: 'motorcycle',
+                vehicle_class: v.vehicle_class || 'motorcycle',
+                junction_id: v.junction_id || data.junction_id || req.body?.junction_id || 'Junction 1',
+                signal_state: v.signal_state || data.signal_state || 'n/a',
+                vehicle_tracking_id: v.tracking_id || '',
                 timestamp: v.timestamp || '',
                 frame: v.frame ?? null,
                 confidence: v.confidence ?? null,
@@ -375,6 +409,8 @@ app.post('/predict', upload.single('video'), async (req, res) => {
             fps: data.fps,
             durationSeconds: data.duration_seconds,
             mode: data.mode,
+            signalState: data.signal_state || 'UNKNOWN',
+            junctionId: data.junction_id || 'J0',
             violations: enrichedViolations,
             observedPlates: data.observed_plates || []
         });
@@ -483,38 +519,70 @@ async function buildViolationQuery(queryParams) {
     return mongoQuery;
 }
 
+function enforcementStats(docs) {
+    const redLight = docs.filter(d => d.violationType === 'Red Light Violation');
+    const total = docs.length;
+    const pending = docs.filter((d) => ['pending', 'pending_review', 'needs_more_evidence'].includes(d.review_status || 'pending_review')).length;
+    const approved = docs.filter((d) => d.review_status === 'approved').length;
+    const rejected = docs.filter((d) => d.review_status === 'rejected').length;
+    const withPenalty = docs.filter((d) => d.penalty && d.penalty.reference);
+    const autoPenalties = withPenalty.filter((d) => d.penalty.auto_generated).length;
+    const paid = withPenalty.filter((d) => (d.penalty.payment_status || d.payment_status) === 'paid').length;
+    const unpaid = withPenalty.length - paid;
+    const uniqueVideos = new Set(docs.map((d) => d.videoId).filter(Boolean)).size;
+
+    return {
+        total_violations: total,
+        pending_review: pending,
+        approved_violations: approved,
+        rejected_violations: rejected,
+        total_penalties: withPenalty.length,
+        auto_generated_penalties: autoPenalties,
+        paid_penalties: paid,
+        unpaid_penalties: unpaid,
+        total_recordings: uniqueVideos,
+        processed_frames: docs.reduce((acc, d) => Math.max(acc, Number(d.frame || 0)), 0),
+        detected_vehicles: total,
+        helmet_violations: docs.filter(d => d.violationType === 'Without Helmet').length,
+        red_light_violations: redLight.length,
+        confirmed_crossings: redLight.filter(d => d.review_status === 'approved').length,
+        red_light_candidates: redLight.length,
+        unreadable_registrations: docs.filter((d) => !d.numberplate).length,
+        latest_processing_fps: 10
+    };
+}
+
+// Exclude video evidence, phone numbers and image data from polling queries.
+const statsFields = 'violationType review_status penalty payment_status videoId frame numberplate';
+
 app.get('/api/stats', requireAdmin, async (req, res) => {
     try {
-        const docs = await User.find().lean();
-        const total = docs.length;
-        const pending = docs.filter((d) => ['pending', 'pending_review', 'needs_more_evidence'].includes(d.review_status || 'pending_review')).length;
-        const approved = docs.filter((d) => d.review_status === 'approved').length;
-        const rejected = docs.filter((d) => d.review_status === 'rejected').length;
-        const withPenalty = docs.filter((d) => d.penalty && d.penalty.reference);
-        const autoPenalties = withPenalty.filter((d) => d.penalty.auto_generated).length;
-        const paid = withPenalty.filter((d) => (d.penalty.payment_status || d.payment_status) === 'paid').length;
-        const unpaid = withPenalty.length - paid;
-        const uniqueVideos = new Set(docs.map((d) => d.videoId).filter(Boolean)).size;
-
-        res.json({
-            total_violations: total,
-            pending_review: pending,
-            approved_violations: approved,
-            rejected_violations: rejected,
-            total_penalties: withPenalty.length,
-            auto_generated_penalties: autoPenalties,
-            paid_penalties: paid,
-            unpaid_penalties: unpaid,
-            total_recordings: uniqueVideos,
-            processed_frames: docs.reduce((acc, d) => Math.max(acc, Number(d.frame || 0)), 0),
-            detected_vehicles: total,
-            confirmed_crossings: total,
-            red_light_candidates: docs.filter((d) => d.violationType === 'Without Helmet').length,
-            unreadable_registrations: docs.filter((d) => !d.numberplate).length,
-            latest_processing_fps: 10
-        });
+        res.json(enforcementStats(await User.find().select(statsFields).lean()));
     } catch (error) {
         res.status(500).json({ detail: error.message });
+    }
+});
+
+app.get('/api/public-summary', async (req, res) => {
+    try {
+        const docs = await User.find().select(statsFields + ' junction_id signal_state createdAt')
+            .sort({ createdAt: -1 }).lean();
+        const stats = enforcementStats(docs);
+        const recent = docs.slice(0, 6).map(d => ({
+            numberplate: d.numberplate ? '***' + d.numberplate.slice(-3) : 'Unknown',
+            violation_type: d.violationType || 'Without Helmet',
+            junction_id: d.junction_id || 'Junction 1',
+            signal_state: d.signal_state || 'n/a',
+            review_status: d.review_status || 'pending_review',
+            created_at: d.createdAt || null
+        }));
+        const { total_violations, helmet_violations, red_light_violations, pending_review, unpaid_penalties } = stats;
+        res.json({
+            summary: { total_violations, helmet_violations, red_light_violations, pending_review, unpaid_penalties },
+            recent
+        });
+    } catch (error) {
+        res.status(500).json({ detail: 'Enforcement summary unavailable' });
     }
 });
 
