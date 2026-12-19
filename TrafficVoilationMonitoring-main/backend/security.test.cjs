@@ -8,6 +8,7 @@ const db = 'edi_test_' + randomUUID().replaceAll('-', '');
 const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'edi-test-'));
 Object.assign(process.env, {
     MONGO_URI: 'mongodb://127.0.0.1:27017/' + db,
+    EVIDENCE_SIGN_SECRET: require('node:crypto').randomBytes(32).toString('hex'),
     EVIDENCE_DIR: dir, REQUIRE_API_AUTH: 'true', OPERATOR_API_KEY: randomUUID(),
     ADMIN_EMAIL: 'test@example.org', ADMIN_PASSWORD: randomUUID(),
     TWILIO_ACCOUNT_SID: '', TWILIO_AUTH_TOKEN: ''
