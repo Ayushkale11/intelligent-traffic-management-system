@@ -32,6 +32,33 @@ class CorridorTests(unittest.TestCase):
         response = self.client.post(self.url, json={"junctions": [{"id": 0, "n_queue": 0, "s_queue": 20}]})
         return response.get_json()["signals"][0]
 
+    def test_signal_lookup_rejects_timestamp_before_retained_history(self):
+        # Simulate a pruned chain: the first retained record is not genesis.
+        store = {
+            "J0": {
+                "anchor_hash": "a" * 64,
+                "next_seq": 8,
+                "last_state_sig": None,
+                "entries": [{
+                    "junction_id": "J0",
+                    "seq": 8,
+                    "ts_ms": 2000,
+                    "phase_color": "GREEN",
+                    "green_approaches": ["N"],
+                    "yellow_approaches": [],
+                    "mode": "density_fair",
+                    "mmu_ok": True,
+                    "prev_hash": "a" * 64,
+                    "entry_hash": "b" * 64,
+                    "sig": "c" * 64,
+                }],
+            }
+        }
+        self.assertIsNone(app.lookup_signal_at_time("J0", 1999, audit_store=store))
+        result = app.lookup_signal_at_time("J0", 2000, audit_store=store)
+        self.assertIsNotNone(result)
+        self.assertEqual(result["signal_state"], "GREEN")
+
     def test_feed_and_signal(self):
         self.client.post(self.url, json=self.feed)
         self.assertFalse(app.LATEST_JUNCTION_SIGNALS)

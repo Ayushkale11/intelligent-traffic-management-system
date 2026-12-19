@@ -323,6 +323,15 @@ def lookup_signal_at_time(junction_id, at_ts_ms, approach="N", skew_ms=250, audi
     skew = max(0, int(skew_ms))
     entries = chain["entries"]
 
+    # The first retained entry is not necessarily the beginning of history:
+    # append_signal_audit prunes old entries and keeps only an anchor hash.
+    # Without the predecessor payload/timestamp, we cannot prove the state for
+    # captures earlier than the first retained entry. Fail closed instead of
+    # incorrectly assigning that first retained state to an older capture.
+    first_entry = entries[0]
+    if target_ms < int(first_entry["ts_ms"]):
+        return None
+
     active_entry = None
     for entry in entries:
         if entry["ts_ms"] <= target_ms:
@@ -330,7 +339,7 @@ def lookup_signal_at_time(junction_id, at_ts_ms, approach="N", skew_ms=250, audi
         else:
             break
     if active_entry is None:
-        active_entry = entries[0]
+        return None
 
     # Check if any phase transition occurred within ±skew_ms of capture timestamp.
     # If transition entry e_i occurred inside [target-skew, target+skew], then the
