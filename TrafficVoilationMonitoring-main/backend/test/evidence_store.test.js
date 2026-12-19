@@ -3,6 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { spawnSync } = require('node:child_process');
+const path = require('node:path');
 
 const KEY = 'ab'.repeat(32);
 process.env.EVIDENCE_SIGN_SECRET = KEY;
@@ -21,7 +22,7 @@ test('evidence signatures verify with the same persistent key', () => {
 
 test('module refuses to start without a persistent signing key', () => {
     const child = spawnSync(process.execPath, ['-e', "require('./evidence_store')"], {
-        cwd: __dirname,
+        cwd: path.resolve(__dirname, '..'),
         env: { ...process.env, EVIDENCE_SIGN_SECRET: '' },
         encoding: 'utf8',
     });
