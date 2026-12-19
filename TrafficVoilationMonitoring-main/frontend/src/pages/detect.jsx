@@ -52,6 +52,7 @@ export function Detect() {
           headers: {
             "Content-Type": "multipart/form-data",
           },
+          withCredentials: true,
           timeout: 0,
         });
 
@@ -80,7 +81,7 @@ export function Detect() {
         evidenceImage: plateObj.evidence_image || "",
         videoId: processedData?.videoId || "",
         source: "video-manual",
-      });
+      }, { withCredentials: true });
       setManualStatuses((prev) => ({ ...prev, [plateText]: res.data.msg }));
     } catch (err) {
       setManualStatuses((prev) => ({
@@ -97,7 +98,7 @@ export function Detect() {
       const res = await axios.post("http://localhost:3000/addBatchChallans", {
         plates,
         videoId: processedData?.videoId || "",
-      });
+      }, { withCredentials: true });
       setBatchMessage(res.data.msg);
       const next = {};
       (res.data.results || []).forEach((item) => {

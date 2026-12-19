@@ -1,6 +1,7 @@
 const mongoose = require('mongoose');
-mongoose.connect('mongodb://localhost:27017/fine')
-    .then(() => console.log('Connected to MongoDB (database: fine, collection: fine)'))
+const MONGO_URI = process.env.MONGO_URI || 'mongodb://localhost:27017/fine';
+mongoose.connect(MONGO_URI)
+    .then(() => console.log(`Connected to MongoDB (${MONGO_URI.replace(/\/\/[^@]+@/, '//***@')})`))
     .catch((err) => console.error('MongoDB connection error:', err));
 
 const PenaltySchema = new mongoose.Schema({
@@ -87,7 +88,43 @@ let UserSchema = new mongoose.Schema({
         type: String,
         default: ''
     },
+    plateImagePath: {
+        type: String,
+        default: ''
+    },
+    plateImageHash: {
+        type: String,
+        default: ''
+    },
     evidenceImage: {
+        type: String,
+        default: ''
+    },
+    evidenceImagePath: {
+        type: String,
+        default: ''
+    },
+    evidenceImageHash: {
+        type: String,
+        default: ''
+    },
+    captureTsMs: {
+        type: Number,
+        default: null
+    },
+    clockSkewMs: {
+        type: Number,
+        default: 250
+    },
+    signalProof: {
+        type: mongoose.Schema.Types.Mixed,
+        default: null
+    },
+    evidenceBundleHash: {
+        type: String,
+        default: ''
+    },
+    evidenceBundleSig: {
         type: String,
         default: ''
     },
@@ -122,10 +159,19 @@ let SettingsSchema = new mongoose.Schema({
     amount: { type: Number, default: 500 }
 });
 
+let SessionSchema = new mongoose.Schema({
+    tokenHash: { type: String, unique: true, required: true, index: true },
+    email: { type: String, required: true },
+    role: { type: String, default: 'admin' },
+    expiresAt: { type: Date, required: true, index: { expires: 0 } }
+});
+
 let User = mongoose.model('UserTable', UserSchema, 'fine');
 let Settings = mongoose.model('DashboardSettings', SettingsSchema, 'settings');
+let Session = mongoose.model('AdminSession', SessionSchema, 'sessions');
 
 module.exports = {
     User,
-    Settings
+    Settings,
+    Session
 };
