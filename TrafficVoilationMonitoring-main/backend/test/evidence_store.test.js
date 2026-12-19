@@ -5,6 +5,7 @@ const assert = require('node:assert/strict');
 const { spawnSync } = require('node:child_process');
 
 const KEY = 'ab'.repeat(32);
+process.env.EVIDENCE_SIGN_SECRET = KEY;
 
 test('evidence signatures verify with the same persistent key', () => {
     const store = require('../evidence_store');
