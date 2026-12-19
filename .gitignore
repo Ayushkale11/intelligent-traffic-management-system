@@ -28,6 +28,7 @@ npm-debug.log*
 # Runtime media, uploads, archives & OS files
 TrafficVoilationMonitoring-main/backend/uploads/
 TrafficVoilationMonitoring-main/backend/evidence/
+Green Corridor/Vichaar2/backend/data/
 TrafficVoilationMonitoring-main/processed_videos/
 TrafficVoilationMonitoring-main/input/
 TrafficVoilationMonitoring-main/dashboard.zip

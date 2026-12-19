@@ -96,27 +96,47 @@ function canonicalStringify(value) {
     return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalStringify(value[k])}`).join(',')}}`;
 }
 
+function timingSafeHexEqual(aHex, bHex) {
+    if (typeof aHex !== 'string' || typeof bHex !== 'string') return false;
+    if (!/^[a-f0-9]{64}$/i.test(aHex) || !/^[a-f0-9]{64}$/i.test(bHex)) return false;
+    const a = Buffer.from(aHex.toLowerCase(), 'hex');
+    const b = Buffer.from(bHex.toLowerCase(), 'hex');
+    return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
 function buildEvidenceBundle({
     violation_id,
     numberplate,
     violation_type,
     junction_id,
+    approach = 'N',
     capture_ts_ms,
+    frame_offset_ms = null,
     clock_skew_ms = 250,
     signal_state = 'n/a',
+    signal_verification_status = 'UNVERIFIED',
+    detection_confidence = null,
+    ocr_confidence = null,
+    signal_confidence = null,
     plate_hash = '',
     frame_hash = '',
     signal_proof = null,
 }) {
     const payload = {
-        version: 1,
+        version: 2,
         violation_id: String(violation_id || ''),
         numberplate: String(numberplate || ''),
         violation_type: String(violation_type || ''),
         junction_id: String(junction_id || ''),
+        approach: String(approach || 'N').toUpperCase(),
         capture_ts_ms: Number.isFinite(Number(capture_ts_ms)) ? Number(capture_ts_ms) : null,
+        frame_offset_ms: Number.isFinite(Number(frame_offset_ms)) ? Number(frame_offset_ms) : null,
         clock_skew_ms: Number.isFinite(Number(clock_skew_ms)) ? Number(clock_skew_ms) : 250,
         signal_state: String(signal_state || 'n/a'),
+        signal_verification_status: String(signal_verification_status || 'UNVERIFIED').toUpperCase(),
+        detection_confidence: detection_confidence != null && Number.isFinite(Number(detection_confidence)) ? Number(detection_confidence) : null,
+        ocr_confidence: ocr_confidence != null && Number.isFinite(Number(ocr_confidence)) ? Number(ocr_confidence) : null,
+        signal_confidence: signal_confidence != null && Number.isFinite(Number(signal_confidence)) ? Number(signal_confidence) : null,
         plate_hash: String(plate_hash || ''),
         frame_hash: String(frame_hash || ''),
         signal_entry_hash: signal_proof?.entry_hash || '',
@@ -130,15 +150,16 @@ function buildEvidenceBundle({
 }
 
 function verifyEvidenceBundle(payload, expectedHash, expectedSig) {
-    if (!payload || !expectedHash || !expectedSig) {
-        return { ok: false, hash_ok: false, sig_ok: false, reason: 'Missing bundle fields' };
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload) || !expectedHash || !expectedSig) {
+        return { ok: false, hash_ok: false, sig_ok: false, reason: 'Missing or malformed bundle fields' };
+    }
+    if (!/^[a-f0-9]{64}$/i.test(String(expectedHash)) || !/^[a-f0-9]{64}$/i.test(String(expectedSig))) {
+        return { ok: false, hash_ok: false, sig_ok: false, reason: 'Invalid hash or signature format' };
     }
     const recomputedHash = sha256Hex(Buffer.from(canonicalStringify(payload), 'utf8'));
-    const hashOk = recomputedHash === expectedHash;
+    const hashOk = timingSafeHexEqual(recomputedHash, String(expectedHash));
     const recomputedSig = crypto.createHmac('sha256', EVIDENCE_SIGN_SECRET).update(recomputedHash).digest('hex');
-    const a = Buffer.from(String(expectedSig), 'utf8');
-    const b = Buffer.from(recomputedSig, 'utf8');
-    const sigOk = a.length === b.length && crypto.timingSafeEqual(a, b);
+    const sigOk = timingSafeHexEqual(String(expectedSig), recomputedSig);
     return {
         ok: hashOk && sigOk,
         hash_ok: hashOk,
@@ -153,6 +174,7 @@ module.exports = {
     saveBase64Evidence,
     readEvidenceFile,
     sha256Hex,
+    timingSafeHexEqual,
     signEvidenceToken,
     verifyEvidenceToken,
     buildEvidenceBundle,

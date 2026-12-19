@@ -1,4 +1,5 @@
 """Local regression checks. No database writes, external requests or model downloads."""
+import os
 import sys
 import tempfile
 import unittest
@@ -11,6 +12,8 @@ import numpy as np
 import torch
 
 ROOT = Path(__file__).resolve().parent
+_TEST_AUDIT_DIR = tempfile.TemporaryDirectory(prefix="edi_audit_suite_")
+os.environ["SIGNAL_AUDIT_DB_PATH"] = os.path.join(_TEST_AUDIT_DIR.name, "signal_audit.db")
 sys.path[:0] = [str(ROOT / "Green Corridor/Vichaar2/backend"), str(ROOT / "TrafficVoilationMonitoring-main")]
 import app
 import detector
@@ -33,31 +36,18 @@ class CorridorTests(unittest.TestCase):
         return response.get_json()["signals"][0]
 
     def test_signal_lookup_rejects_timestamp_before_retained_history(self):
-        # Simulate a pruned chain: the first retained record is not genesis.
-        store = {
-            "J0": {
-                "anchor_hash": "a" * 64,
-                "next_seq": 8,
-                "last_state_sig": None,
-                "entries": [{
-                    "junction_id": "J0",
-                    "seq": 8,
-                    "ts_ms": 2000,
-                    "phase_color": "GREEN",
-                    "green_approaches": ["N"],
-                    "yellow_approaches": [],
-                    "mode": "density_fair",
-                    "mmu_ok": True,
-                    "prev_hash": "a" * 64,
-                    "entry_hash": "b" * 64,
-                    "sig": "c" * 64,
-                }],
-            }
-        }
-        self.assertIsNone(app.lookup_signal_at_time("J0", 1999, audit_store=store))
+        # Simulate a pruned chain with a genuinely signed entry (anchor_seq=8, not genesis).
+        store = {"J0": {"anchor_hash": "a" * 64, "anchor_seq": 8, "next_seq": 8, "last_state_sig": None, "entries": []}}
+        app.append_signal_audit("J0", "GREEN", ["N"], [], "density_fair", True, ts_ms=2000, audit_store=store)
+        before = app.lookup_signal_at_time("J0", 1999, audit_store=store)
+        self.assertEqual(before["signal_state"], "UNKNOWN")
+        self.assertEqual(before["verification_status"], "UNKNOWN")
+        self.assertEqual(before["reason"], "before_retained_history")
+        self.assertIsNone(before["proof"])
         result = app.lookup_signal_at_time("J0", 2000, audit_store=store)
         self.assertIsNotNone(result)
         self.assertEqual(result["signal_state"], "GREEN")
+        self.assertEqual(result["verification_status"], "VERIFIED")
 
     def test_feed_and_signal(self):
         self.client.post(self.url, json=self.feed)
@@ -355,41 +345,46 @@ class CorridorTests(unittest.TestCase):
         self.assertEqual(self.client.get("/auth/driver-me").status_code, 401)
 
     def test_signal_audit_chain_and_skew_lookup(self):
-        app.SIGNAL_AUDIT_LOGS.clear()
-        e0 = app.append_signal_audit("0", "GREEN", ["N", "S"], [], "DENSITY_FAIR", True, ts_ms=10000)
-        e1 = app.append_signal_audit("0", "YELLOW", [], ["N", "S"], "DENSITY_FAIR", True, ts_ms=25000)
-        self.assertEqual(e1["prev_hash"], e0["entry_hash"])
-        # Duplicate identical state is deduplicated
-        e1_dup = app.append_signal_audit("0", "YELLOW", [], ["N", "S"], "DENSITY_FAIR", True, ts_ms=25500)
-        self.assertEqual(e1_dup["seq"], e1["seq"])
-        app.append_signal_audit("0", "ALL_RED", [], [], "DENSITY_FAIR", True, ts_ms=28000)
+        orig_db = app.SIGNAL_AUDIT_DB_PATH
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                app._reinit_signal_audit_store(os.path.join(tmp, "audit.db"), max_entries=5000)
+                e0 = app.append_signal_audit("0", "GREEN", ["N", "S"], [], "DENSITY_FAIR", True, ts_ms=10000)
+                e1 = app.append_signal_audit("0", "YELLOW", [], ["N", "S"], "DENSITY_FAIR", True, ts_ms=25000)
+                self.assertEqual(e1["prev_hash"], e0["entry_hash"])
+                # Duplicate identical state is deduplicated
+                e1_dup = app.append_signal_audit("0", "YELLOW", [], ["N", "S"], "DENSITY_FAIR", True, ts_ms=25500)
+                self.assertEqual(e1_dup["seq"], e1["seq"])
+                app.append_signal_audit("0", "ALL_RED", [], [], "DENSITY_FAIR", True, ts_ms=28000)
 
-        ver = self.client.get("/signal-audit/J0/verify").get_json()
-        self.assertTrue(ver["chain_valid"])
-        self.assertEqual(ver["entry_count"], 3)
+                ver = self.client.get("/signal-audit/J0/verify").get_json()
+                self.assertTrue(ver["chain_valid"])
+                self.assertEqual(ver["entry_count"], 3)
 
-        # Unambiguous GREEN lookup well inside phase
-        ok_lookup = self.client.get("/signal-state/J0?approach=N&at_ts_ms=15000&skew_ms=250").get_json()
-        self.assertEqual(ok_lookup["signal_state"], "GREEN")
-        self.assertFalse(ok_lookup["ambiguous_transition"])
-        self.assertEqual(ok_lookup["signal_proof"]["entry_hash"], e0["entry_hash"])
+                # Unambiguous GREEN lookup well inside phase
+                ok_lookup = self.client.get("/signal-state/J0?approach=N&at_ts_ms=15000&skew_ms=250").get_json()
+                self.assertEqual(ok_lookup["signal_state"], "GREEN")
+                self.assertFalse(ok_lookup["ambiguous_transition"])
+                self.assertEqual(ok_lookup["signal_proof"]["entry_hash"], e0["entry_hash"])
 
-        # Boundary lookup within ±250ms of transition flags AMBIGUOUS_TRANSITION
-        amb_lookup = self.client.get("/signal-state/J0?approach=N&at_ts_ms=25100&skew_ms=250").get_json()
-        self.assertEqual(amb_lookup["signal_state"], "AMBIGUOUS_TRANSITION")
-        self.assertTrue(amb_lookup["ambiguous_transition"])
+                # Boundary lookup within ±250ms of transition flags AMBIGUOUS_TRANSITION
+                amb_lookup = self.client.get("/signal-state/J0?approach=N&at_ts_ms=25100&skew_ms=250").get_json()
+                self.assertEqual(amb_lookup["signal_state"], "AMBIGUOUS_TRANSITION")
+                self.assertTrue(amb_lookup["ambiguous_transition"])
 
-        # Verify-entry endpoint accepts valid entry and rejects tampered entry
-        self.assertEqual(self.client.post("/signal-audit/verify-entry", json=e1).status_code, 200)
-        bad = dict(e1)
-        bad["phase_color"] = "GREEN"
-        self.assertEqual(self.client.post("/signal-audit/verify-entry", json=bad).status_code, 409)
+                # Verify-entry endpoint accepts valid entry and rejects tampered entry
+                self.assertEqual(self.client.post("/signal-audit/verify-entry", json=e1).status_code, 200)
+                bad = dict(e1)
+                bad["phase_color"] = "GREEN"
+                self.assertEqual(self.client.post("/signal-audit/verify-entry", json=bad).status_code, 409)
 
-        # Tampering with stored chain breaks verification
-        app.SIGNAL_AUDIT_LOGS["0"]["entries"][1]["ts_ms"] += 1
-        broken = self.client.get("/signal-audit/J0/verify").get_json()
-        self.assertFalse(broken["chain_valid"])
-        self.assertEqual(broken["broken_seq"], 1)
+                # Tampering with stored chain breaks verification
+                app.SIGNAL_AUDIT_LOGS["0"]["entries"][1]["ts_ms"] += 1
+                broken = self.client.get("/signal-audit/J0/verify").get_json()
+                self.assertFalse(broken["chain_valid"])
+                self.assertEqual(broken["broken_seq"], 1)
+        finally:
+            app._reinit_signal_audit_store(orig_db)
 
     def test_actuated_max_pressure_and_fairness_benchmark(self):
         cfg = app.resolve_signal_config()
@@ -414,6 +409,230 @@ class CorridorTests(unittest.TestCase):
         res = run_policy_benchmark(steps=60, seed=7)
         modes = {r["policy_mode"] for r in res["results"]}
         self.assertTrue({"fixed_time", "actuated", "max_pressure", "density_fair"}.issubset(modes))
+
+    def test_historical_audit_edge_cases_and_rotation(self):
+        store = {}
+        with patch.object(app, "SIGNAL_AUDIT_MAX_ENTRIES", 50):
+            # Populate 55 alternating entries -> rotates oldest 5 and updates anchor_hash / anchor_seq
+            for i in range(55):
+                color = "GREEN" if i % 2 == 0 else "ALL_RED"
+                greens = ["N", "S"] if i % 2 == 0 else []
+                app.append_signal_audit("7", color, greens, [], "DENSITY_FAIR", True, ts_ms=10000 + i * 1000, audit_store=store)
+            ver = app.verify_signal_chain("7", audit_store=store)
+            self.assertTrue(ver["chain_valid"])
+            self.assertEqual(ver["entry_count"], 50)
+            self.assertEqual(ver["anchor_seq"], 5)
+
+            # Before retained history fails closed with UNKNOWN
+            before = app.lookup_signal_at_time("7", 12000, approach="N", skew_ms=100, audit_store=store)
+            self.assertEqual(before["signal_state"], "UNKNOWN")
+            self.assertEqual(before["verification_status"], "UNKNOWN")
+            self.assertEqual(before["reason"], "before_retained_history")
+            self.assertIsNone(before["proof"])
+
+            # Stale timestamp after latest entry fails closed when max_stale_ms is enforced
+            after = app.lookup_signal_at_time("7", 100000, approach="N", skew_ms=100, max_stale_ms=5000, audit_store=store)
+            self.assertEqual(after["signal_state"], "UNKNOWN")
+            self.assertEqual(after["reason"], "after_retained_history_stale")
+
+            # Exact transition boundary triggers AMBIGUOUS_TRANSITION
+            exact = app.lookup_signal_at_time("7", 20000, approach="N", skew_ms=250, audit_store=store)
+            self.assertEqual(exact["signal_state"], "AMBIGUOUS_TRANSITION")
+            self.assertEqual(exact["verification_status"], "AMBIGUOUS")
+
+            # Unknown junction returns None
+            self.assertIsNone(app.lookup_signal_at_time("999", 20000, approach="N", audit_store=store))
+
+            # Missing entry (gap in seq) is detected by chain verification & lookup returns INVALID
+            missing_store = {"7": {**store["7"], "entries": store["7"]["entries"][:5] + store["7"]["entries"][6:]}}
+            bad_missing = app.lookup_signal_at_time("7", 25000, approach="N", audit_store=missing_store)
+            self.assertEqual(bad_missing["verification_status"], "INVALID")
+            self.assertEqual(bad_missing["signal_state"], "UNKNOWN")
+
+            # Duplicate sequence number is detected
+            dup_entries = list(store["7"]["entries"])
+            dup_entries.insert(3, dict(dup_entries[2]))
+            dup_store = {"7": {**store["7"], "entries": dup_entries}}
+            self.assertFalse(app.verify_signal_chain("7", audit_store=dup_store)["chain_valid"])
+
+            # Invalid HMAC signature fails closed
+            bad_sig_entries = [dict(e) for e in store["7"]["entries"]]
+            bad_sig_entries[2]["sig"] = "0" * 64
+            bad_sig_store = {"7": {**store["7"], "entries": bad_sig_entries}}
+            res_sig = app.lookup_signal_at_time("7", 25000, approach="N", audit_store=bad_sig_store)
+            self.assertEqual(res_sig["verification_status"], "INVALID")
+            self.assertIsNone(res_sig["proof"])
+
+    def test_capture_time_signal_snapshot_rules(self):
+        import forvideo
+        # Manual overrides are NEVER cryptographically verified
+        manual = forvideo._resolve_signal_snapshot("RED", "J0", "N", at_ts_ms=1700000000000)
+        self.assertEqual(manual["signal_state"], "RED")
+        self.assertFalse(manual["signal_verified"])
+        self.assertEqual(manual["signal_verification_status"], "UNVERIFIED")
+        self.assertIsNone(manual["signal_proof"])
+
+        # AUTO without capture timestamp MUST fail closed to UNKNOWN (never live playback poll!)
+        no_ts = forvideo._resolve_signal_snapshot("AUTO", "J0", "N", at_ts_ms=None)
+        self.assertEqual(no_ts["signal_state"], "UNKNOWN")
+        self.assertEqual(no_ts["signal_verification_status"], "UNKNOWN")
+        self.assertEqual(no_ts["reason"], "missing_capture_timestamp")
+
+    def test_camera_demand_roi_and_disconnect_validation(self):
+        sys.path.insert(0, str(ROOT / "VD"))
+        import camera_demand
+        with self.assertRaises(ValueError):
+            camera_demand.build_rois(640, 480, {"N": [(0.1, 0.1), (0.5, 0.5)]})
+        with self.assertRaises(ValueError):
+            camera_demand.build_rois(640, 480, {"N": [(1.5, 0.1), (0.5, 0.5), (0.2, 0.8)]})
+        with self.assertRaises(FileNotFoundError):
+            camera_demand.analyze_video_demand(str(ROOT / "does_not_exist.mp4"))
+
+
+class PersistentSignalAuditTests(unittest.TestCase):
+    def tearDown(self):
+        # Always restore clean default test DB so other tests never see a corrupt store.
+        app._reinit_signal_audit_store(os.path.join(_TEST_AUDIT_DIR.name, "signal_audit.db"))
+
+    def test_restart_persistence_and_historical_lookup(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = os.path.join(tmp, "signal_audit.db")
+            app._reinit_signal_audit_store(db_path, max_entries=5000)
+            e0 = app.append_signal_audit("0", "GREEN", ["N", "S"], [], "DENSITY_FAIR", True, ts_ms=10000)
+            e1 = app.append_signal_audit("0", "YELLOW", [], ["N", "S"], "DENSITY_FAIR", True, ts_ms=20000)
+            e2 = app.append_signal_audit("0", "ALL_RED", [], [], "DENSITY_FAIR", True, ts_ms=23000)
+            self.assertEqual(e1["prev_hash"], e0["entry_hash"])
+            self.assertEqual(e2["prev_hash"], e1["entry_hash"])
+
+            # Simulate full service restart (wipe in-memory cache and re-open SQLite file)
+            app.SIGNAL_AUDIT_LOGS.clear()
+            app._reinit_signal_audit_store(db_path, max_entries=5000)
+            ver = app.verify_signal_chain("0")
+            self.assertTrue(ver["chain_valid"])
+            self.assertEqual(ver["entry_count"], 3)
+            self.assertEqual(ver["anchor_seq"], 0)
+            g = app.lookup_signal_at_time("0", 15000, approach="N", skew_ms=250)
+            self.assertEqual(g["signal_state"], "GREEN")
+            self.assertEqual(g["verification_status"], "VERIFIED")
+            ar = app.lookup_signal_at_time("0", 24000, approach="N", skew_ms=250)
+            self.assertEqual(ar["signal_state"], "ALL_RED")
+            self.assertEqual(ar["verification_status"], "VERIFIED")
+            e3 = app.append_signal_audit("0", "GREEN", ["E", "W"], [], "DENSITY_FAIR", True, ts_ms=25000)
+            self.assertEqual(e3["seq"], 3)
+            self.assertEqual(e3["prev_hash"], e2["entry_hash"])
+
+    def test_append_only_trigger_blocks_update(self):
+        import sqlite3
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = os.path.join(tmp, "signal_audit.db")
+            app._reinit_signal_audit_store(db_path, max_entries=5000)
+            app.append_signal_audit("0", "GREEN", ["N"], [], "DENSITY_FAIR", True, ts_ms=1000)
+            conn = sqlite3.connect(db_path)
+            try:
+                with self.assertRaises(sqlite3.IntegrityError):
+                    conn.execute("UPDATE signal_audit_entries SET phase_color='ALL_RED' WHERE seq=0")
+            finally:
+                conn.close()
+
+    def test_corrupted_db_fails_closed_without_resetting(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = os.path.join(tmp, "corrupt.db")
+            garbage = b"NOT-A-VALID-SQLITE-DATABASE-FILE" * 8
+            with open(db_path, "wb") as f:
+                f.write(garbage)
+            store = app._reinit_signal_audit_store(db_path, max_entries=5000)
+            self.assertTrue(store.corrupt)
+            ver = app.verify_signal_chain("0")
+            self.assertFalse(ver["chain_valid"])
+            self.assertIn("storage_corrupted", ver["reason"])
+            lk = app.lookup_signal_at_time("0", 15000, approach="N")
+            self.assertEqual(lk["signal_state"], "UNKNOWN")
+            self.assertEqual(lk["verification_status"], "INVALID")
+            self.assertIsNone(lk["proof"])
+            with open(db_path, "rb") as f:
+                self.assertEqual(f.read(), garbage)
+            with self.assertRaises(RuntimeError):
+                app.append_signal_audit("0", "GREEN", ["N"], [], "DENSITY_FAIR", True, ts_ms=2000)
+
+    def test_sqlite_missing_entry_and_tampered_hmac_fail_closed(self):
+        import sqlite3
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = os.path.join(tmp, "tamper.db")
+            app._reinit_signal_audit_store(db_path, max_entries=5000)
+            for i in range(4):
+                app.append_signal_audit("0", "GREEN" if i % 2 == 0 else "ALL_RED", ["N"] if i % 2 == 0 else [], [], "DENSITY_FAIR", True, ts_ms=1000 + i * 1000)
+
+            conn = sqlite3.connect(db_path)
+            conn.execute("DELETE FROM signal_audit_entries WHERE junction_id='0' AND seq=2")
+            conn.commit()
+            conn.close()
+            ver = app.verify_signal_chain("0")
+            self.assertFalse(ver["chain_valid"])
+            lk = app.lookup_signal_at_time("0", 2500, approach="N")
+            self.assertEqual(lk["verification_status"], "INVALID")
+            self.assertIsNone(lk["proof"])
+
+            db_hmac = os.path.join(tmp, "hmac_tamper.db")
+            app._reinit_signal_audit_store(db_hmac, max_entries=5000)
+            app.append_signal_audit("0", "GREEN", ["N"], [], "DENSITY_FAIR", True, ts_ms=1000)
+            app.append_signal_audit("0", "ALL_RED", [], [], "DENSITY_FAIR", True, ts_ms=2000)
+            conn = sqlite3.connect(db_hmac)
+            conn.execute("DROP TRIGGER trg_signal_audit_no_update")
+            conn.execute("UPDATE signal_audit_entries SET sig=? WHERE junction_id='0' AND seq=1", ("f" * 64,))
+            conn.commit()
+            conn.close()
+            app.SIGNAL_AUDIT_LOGS.clear()
+            ver2 = app.verify_signal_chain("0")
+            self.assertFalse(ver2["chain_valid"])
+            self.assertIn("HMAC", ver2["reason"])
+            lk2 = app.lookup_signal_at_time("0", 2500, approach="N")
+            self.assertEqual(lk2["verification_status"], "INVALID")
+            self.assertIsNone(lk2["proof"])
+
+    def test_sqlite_log_rotation_preserves_anchor_and_continuity(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = os.path.join(tmp, "rotate.db")
+            with patch.object(app, "SIGNAL_AUDIT_MAX_ENTRIES", 50):
+                app._reinit_signal_audit_store(db_path, max_entries=50)
+                for i in range(60):
+                    app.append_signal_audit("3", "GREEN" if i % 2 == 0 else "ALL_RED", ["N"] if i % 2 == 0 else [], [], "DENSITY_FAIR", True, ts_ms=1000 + i * 1000)
+            app.SIGNAL_AUDIT_LOGS.clear()
+            app._reinit_signal_audit_store(db_path, max_entries=50)
+            ver = app.verify_signal_chain("3")
+            self.assertTrue(ver["chain_valid"])
+            self.assertEqual(ver["entry_count"], 50)
+            self.assertEqual(ver["anchor_seq"], 10)
+            old_lk = app.lookup_signal_at_time("3", 5000, approach="N")
+            self.assertEqual(old_lk["signal_state"], "UNKNOWN")
+            self.assertEqual(old_lk["reason"], "before_retained_history")
+            ok_lk = app.lookup_signal_at_time("3", 15500, approach="N", skew_ms=100)
+            self.assertEqual(ok_lk["verification_status"], "VERIFIED")
+
+    def test_concurrent_appends_preserve_unique_seq_and_chain(self):
+        import threading
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = os.path.join(tmp, "concurrent.db")
+            app._reinit_signal_audit_store(db_path, max_entries=5000)
+            errors = []
+            def worker(tid):
+                try:
+                    for k in range(15):
+                        color = "GREEN" if (tid + k) % 2 == 0 else "ALL_RED"
+                        greens = ["N"] if color == "GREEN" else []
+                        app.append_signal_audit("5", color, greens, [], f"T{tid}_{k}", True)
+                except Exception as exc:
+                    errors.append(exc)
+            threads = [threading.Thread(target=worker, args=(t,)) for t in range(8)]
+            for th in threads:
+                th.start()
+            for th in threads:
+                th.join()
+            self.assertEqual(errors, [])
+            ver = app.verify_signal_chain("5")
+            self.assertTrue(ver["chain_valid"], ver)
+            self.assertEqual(ver["entry_count"], 120)
+            seqs = [e["seq"] for e in app.SIGNAL_AUDIT_LOGS["5"]["entries"]]
+            self.assertEqual(seqs, list(range(120)))
 
 
 class CrossingTests(unittest.TestCase):
