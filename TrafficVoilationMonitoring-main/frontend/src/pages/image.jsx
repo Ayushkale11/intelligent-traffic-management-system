@@ -136,7 +136,7 @@ export function Image() {
                 plateImage: plateCropImage,
                 evidenceImage: processedImage || "",
                 source: "image",
-              });
+              }, { withCredentials: true });
               setMessage(response1.data.msg);
             } catch (err) {
               setMessage(err.response?.data?.msg || err.message);

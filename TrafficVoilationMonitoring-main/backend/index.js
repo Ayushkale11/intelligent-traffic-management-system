@@ -1,5 +1,14 @@
 const express = require("express");
-const { User, Settings } = require('./db');
+const { User, Settings, Session } = require('./db');
+const {
+    saveBase64Evidence,
+    readEvidenceFile,
+    sha256Hex,
+    signEvidenceToken,
+    verifyEvidenceToken,
+    buildEvidenceBundle,
+    verifyEvidenceBundle,
+} = require('./evidence_store');
 const cors = require('cors');
 const axios = require('axios');
 const multer = require('multer');
@@ -10,6 +19,11 @@ const path = require('path');
 
 const app = express();
 app.use(express.json({ limit: '25mb' }));
+app.use((req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Frame-Options', 'DENY');
+    next();
+});
 app.use(cors({
     origin: [
         'http://localhost:5173',
@@ -40,10 +54,30 @@ const twilioFrom = process.env.TWILIO_FROM_NUMBER || '';
 const defaultPhone = process.env.DEFAULT_CHALLAN_PHONE || '';
 const client = accountSid && authToken ? require('twilio')(accountSid, authToken) : null;
 
+const IS_PROD = process.env.NODE_ENV === 'production';
 const ADMIN_EMAIL = process.env.ADMIN_EMAIL || 'admin@example.com';
-const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || 'admin123';
+const _RAW_ADMIN_PASSWORD = process.env.ADMIN_PASSWORD;
+if (!_RAW_ADMIN_PASSWORD && IS_PROD) {
+    throw new Error('ADMIN_PASSWORD environment variable is required when NODE_ENV=production');
+}
+if (!_RAW_ADMIN_PASSWORD) {
+    console.warn('[auth] WARNING: Using dev default ADMIN_PASSWORD. Set ADMIN_PASSWORD env var for production.');
+}
+const _ADMIN_PW_SALT = crypto.randomBytes(16);
+const _ADMIN_PW_HASH = crypto.scryptSync(_RAW_ADMIN_PASSWORD || 'admin123', _ADMIN_PW_SALT, 64);
+const OPERATOR_API_KEY = process.env.OPERATOR_API_KEY || '';
+const REQUIRE_API_AUTH = IS_PROD || String(process.env.REQUIRE_API_AUTH || '').toLowerCase() === 'true';
 const SESSION_COOKIE = 'itms_admin_session';
-const sessions = new Map();
+const SESSION_TTL_MS = 8 * 60 * 60 * 1000;
+
+function verifyAdminPassword(candidate) {
+    const derived = crypto.scryptSync(String(candidate || ''), _ADMIN_PW_SALT, 64);
+    return crypto.timingSafeEqual(derived, _ADMIN_PW_HASH);
+}
+
+function hashSessionToken(token) {
+    return crypto.createHash('sha256').update(String(token || '')).digest('hex');
+}
 
 const upload = multer({ storage });
 
@@ -62,27 +96,65 @@ function parseCookies(req) {
         const idx = part.indexOf('=');
         if (idx > 0) {
             const key = part.slice(0, idx).trim();
-            const val = decodeURIComponent(part.slice(idx + 1).trim());
-            result[key] = val;
+            if (key !== SESSION_COOKIE) return;
+            try {
+                result[key] = decodeURIComponent(part.slice(idx + 1).trim());
+            } catch {
+                result[key] = '';
+            }
         }
     });
     return result;
 }
 
-function getSessionUser(req) {
+async function getSessionUser(req) {
     const cookies = parseCookies(req);
     const token = cookies[SESSION_COOKIE];
     if (!token) return null;
-    return sessions.get(token) || null;
+    try {
+        const doc = await Session.findOne({ tokenHash: hashSessionToken(token), expiresAt: { $gt: new Date() } }).lean();
+        if (!doc || doc.role !== 'admin' || doc.email !== ADMIN_EMAIL) return null;
+        return { email: doc.email, role: doc.role };
+    } catch (_) {
+        return null;
+    }
 }
 
-function requireAdmin(req, res, next) {
-    const user = getSessionUser(req);
+async function requireAdmin(req, res, next) {
+    const user = await getSessionUser(req);
     if (!user) {
         return res.status(401).json({ detail: 'Sign in required' });
     }
     req.adminUser = user;
     next();
+}
+
+async function requireAdminOrSignedEvidence(req, res, next) {
+    const user = await getSessionUser(req);
+    if (user) {
+        req.adminUser = user;
+        return next();
+    }
+    if (verifyEvidenceToken(req.params.violationId, req.params.kind, req.query.exp, req.query.sig)) {
+        return next();
+    }
+    return res.status(401).json({ detail: 'Admin session or signed evidence token required' });
+}
+
+async function requireOperator(req, res, next) {
+    if (!REQUIRE_API_AUTH) return next();
+    const user = await getSessionUser(req);
+    if (user) {
+        req.adminUser = user;
+        return next();
+    }
+    const apiKey = String(req.headers['x-api-key'] || '');
+    if (OPERATOR_API_KEY && apiKey) {
+        const a = Buffer.from(apiKey, 'utf8');
+        const b = Buffer.from(OPERATOR_API_KEY, 'utf8');
+        if (a.length === b.length && crypto.timingSafeEqual(a, b)) return next();
+    }
+    return res.status(401).json({ detail: 'Operator API key or admin session required' });
 }
 
 async function getDefaultFineAmount() {
@@ -113,8 +185,8 @@ function toDashboardViolation(doc) {
     const id = doc.violation_id || String(doc._id);
     const plate = doc.normalized_registration || doc.numberplate || '';
     const conf = typeof doc.confidence === 'number' ? doc.confidence : 0.85;
-    const hasPlateImg = Boolean(doc.plateImage);
-    const hasFrameImg = Boolean(doc.evidenceImage || doc.plateImage);
+    const hasPlateImg = Boolean(doc.plateImagePath || doc.plateImage);
+    const hasFrameImg = Boolean(doc.evidenceImagePath || doc.evidenceImage || hasPlateImg);
     const penalty = doc.penalty && doc.penalty.reference ? {
         reference: doc.penalty.reference,
         fine_amount: doc.penalty.fine_amount,
@@ -153,6 +225,9 @@ function toDashboardViolation(doc) {
         has_after_frame: false,
         has_ocr_crop: hasPlateImg,
         has_annotated_frame: hasFrameImg,
+        plate_image_sha256: doc.plateImageHash || '',
+        evidence_image_sha256: doc.evidenceImageHash || '',
+        evidence_storage: (doc.plateImagePath || doc.evidenceImagePath) ? 'file' : (hasFrameImg ? 'legacy-base64' : 'none'),
         has_event_clip: Boolean(doc.videoId),
         event_clip_status: doc.videoId ? 'available' : 'none',
         calibration_version: 'yolo-v8',
@@ -175,6 +250,9 @@ async function createChallanRecord({
     vehicle_class = 'vehicle',
     junction_id = 'Junction 1',
     signal_state = 'n/a',
+    signal_proof = null,
+    capture_ts_ms = null,
+    clock_skew_ms = 250,
     vehicle_tracking_id = '',
     timestamp = '',
     frame = null,
@@ -195,13 +273,20 @@ async function createChallanRecord({
     }
     const existing = await User.findOne(match);
     if (existing) {
-        // Enrich missing images/video if newly available
+        // Enrich missing images/video if newly available (store new media on disk with SHA-256)
         let updated = false;
-        if (!existing.plateImage && plateImage) { existing.plateImage = plateImage; updated = true; }
-        if (!existing.evidenceImage && evidenceImage) { existing.evidenceImage = evidenceImage; updated = true; }
+        const existingId = existing.violation_id || String(existing._id);
+        if (!existing.plateImagePath && !existing.plateImage && plateImage) {
+            const saved = saveBase64Evidence(existingId, 'plate', plateImage);
+            if (saved.path) { existing.plateImagePath = saved.path; existing.plateImageHash = saved.hash; updated = true; }
+        }
+        if (!existing.evidenceImagePath && !existing.evidenceImage && evidenceImage) {
+            const saved = saveBase64Evidence(existingId, 'frame', evidenceImage);
+            if (saved.path) { existing.evidenceImagePath = saved.path; existing.evidenceImageHash = saved.hash; updated = true; }
+        }
         if (!existing.videoId && videoId) { existing.videoId = videoId; updated = true; }
         if (updated) await existing.save();
-        return { dbStatus: 'already_exists', smsStatus: 'skipped', msg: 'Already exists', r: 0, violation_id: existing.violation_id || String(existing._id) };
+        return { dbStatus: 'already_exists', smsStatus: 'skipped', msg: 'Already exists', r: 0, violation_id: existingId };
     }
 
     const fineAmount = await getDefaultFineAmount();
@@ -211,6 +296,23 @@ async function createChallanRecord({
     // A live signal sampled during playback cannot establish the capture-time phase.
     const needsReview = violationType === 'Red Light Violation';
     const isAuto = source === 'video' && !needsReview;
+
+    const savedPlate = saveBase64Evidence(violationId, 'plate', plateImage);
+    const savedFrame = saveBase64Evidence(violationId, 'frame', evidenceImage);
+    const resolvedCaptureTsMs = Number.isFinite(Number(capture_ts_ms)) ? Number(capture_ts_ms) : Date.now();
+    const resolvedSkewMs = Number.isFinite(Number(clock_skew_ms)) ? Number(clock_skew_ms) : 250;
+    const bundle = buildEvidenceBundle({
+        violation_id: violationId,
+        numberplate: cleanPlate,
+        violation_type: violationType,
+        junction_id,
+        capture_ts_ms: resolvedCaptureTsMs,
+        clock_skew_ms: resolvedSkewMs,
+        signal_state,
+        plate_hash: savedPlate.hash,
+        frame_hash: savedFrame.hash,
+        signal_proof,
+    });
 
     const plate = new User({
         violation_id: violationId,
@@ -228,8 +330,17 @@ async function createChallanRecord({
         timestamp,
         frame,
         confidence,
-        plateImage,
-        evidenceImage,
+        plateImage: '',
+        plateImagePath: savedPlate.path,
+        plateImageHash: savedPlate.hash,
+        evidenceImage: '',
+        evidenceImagePath: savedFrame.path,
+        evidenceImageHash: savedFrame.hash,
+        captureTsMs: resolvedCaptureTsMs,
+        clockSkewMs: resolvedSkewMs,
+        signalProof: signal_proof || null,
+        evidenceBundleHash: bundle.bundleHash,
+        evidenceBundleSig: bundle.bundleSig,
         videoId,
         source,
         review_status: isAuto ? 'approved' : 'pending_review',
@@ -290,18 +401,18 @@ app.get('/health', (req, res) => {
     res.json({ status: 'ok' });
 });
 
-app.get('/challans', async (req, res) => {
+app.get('/challans', requireAdmin, async (req, res) => {
     try {
-        const challans = await User.find().sort({ createdAt: -1 }).limit(100);
+        const challans = await User.find({}, { plateImage: 0, evidenceImage: 0 }).sort({ createdAt: -1 }).limit(100);
         res.json({ challans });
     } catch (error) {
         res.status(500).json({ error: error.message });
     }
 });
 
-app.post('/addNumberPlate', async (req, res) => {
+app.post('/addNumberPlate', requireOperator, async (req, res) => {
     try {
-        const result = await createChallanRecord({ ...req.body, source: req.body.source || 'manual' });
+        const result = await createChallanRecord({ ...req.body, source: ['video-manual', 'image'].includes(req.body.source) ? req.body.source : 'manual' });
         if (result.dbStatus === 'skipped') {
             return res.status(400).json(result);
         }
@@ -312,7 +423,7 @@ app.post('/addNumberPlate', async (req, res) => {
     }
 });
 
-app.post('/addBatchChallans', async (req, res) => {
+app.post('/addBatchChallans', requireOperator, async (req, res) => {
     try {
         const items = Array.isArray(req.body?.plates) ? req.body.plates : [];
         if (!items.length) {
@@ -324,13 +435,17 @@ app.post('/addBatchChallans', async (req, res) => {
                 numberplate: item.plate_text || item.numberplate,
                 violationType: item.violationType || 'Observed Traffic Plate',
                 vehicle_class: item.vehicle_class || 'vehicle',
+                signal_state: item.signal_state || 'n/a',
+                signal_proof: item.signal_proof || null,
+                capture_ts_ms: item.capture_ts_ms ?? null,
+                clock_skew_ms: item.clock_skew_ms ?? 250,
                 timestamp: item.timestamp || '',
                 frame: item.frame ?? null,
                 confidence: item.confidence ?? null,
                 plateImage: item.plate_image || item.plateImage || '',
                 evidenceImage: item.evidence_image || item.evidenceImage || '',
                 videoId: item.videoId || req.body?.videoId || '',
-                source: item.source || 'video-manual'
+                source: 'video-manual'
             });
             results.push({ plate: item.plate_text || item.numberplate, ...r });
         }
@@ -348,7 +463,7 @@ app.post('/addBatchChallans', async (req, res) => {
     }
 });
 
-app.post('/predict', upload.single('video'), async (req, res) => {
+app.post('/predict', requireOperator, upload.single('video'), async (req, res) => {
     const uploadedPath = req.file ? req.file.path : null;
     try {
         if (!req.file) {
@@ -384,6 +499,9 @@ app.post('/predict', upload.single('video'), async (req, res) => {
                 vehicle_class: v.vehicle_class || 'motorcycle',
                 junction_id: v.junction_id || data.junction_id || req.body?.junction_id || 'Junction 1',
                 signal_state: v.signal_state || data.signal_state || 'n/a',
+                signal_proof: v.signal_proof || data.signal_proof || null,
+                capture_ts_ms: v.capture_ts_ms ?? data.capture_ts_ms ?? null,
+                clock_skew_ms: v.clock_skew_ms ?? data.clock_skew_ms ?? 250,
                 vehicle_tracking_id: v.tracking_id || '',
                 timestamp: v.timestamp || '',
                 frame: v.frame ?? null,
@@ -423,7 +541,7 @@ app.post('/predict', upload.single('video'), async (req, res) => {
     }
 });
 
-app.get('/video/:videoId', async (req, res) => {
+app.get('/video/:videoId', requireOperator, async (req, res) => {
     try {
         const headers = {};
         if (req.headers.range) {
@@ -446,22 +564,38 @@ app.get('/video/:videoId', async (req, res) => {
 
 // ================= Admin Dashboard /api/* Endpoints =================
 
-app.post('/api/auth/login', (req, res) => {
-    const { email, password } = req.body || {};
-    if (String(email || '').trim().toLowerCase() !== ADMIN_EMAIL.toLowerCase() || password !== ADMIN_PASSWORD) {
-        return res.status(401).json({ detail: 'Invalid email or password' });
+app.post('/api/auth/login', async (req, res) => {
+    try {
+        const { email, password } = req.body || {};
+        if (String(email || '').trim().toLowerCase() !== ADMIN_EMAIL.toLowerCase() || !verifyAdminPassword(password)) {
+            return res.status(401).json({ detail: 'Invalid email or password' });
+        }
+        const token = crypto.randomBytes(32).toString('hex');
+        const user = { email: ADMIN_EMAIL, role: 'admin' };
+        await Session.create({
+            tokenHash: hashSessionToken(token),
+            email: user.email,
+            role: user.role,
+            expiresAt: new Date(Date.now() + SESSION_TTL_MS)
+        });
+        const cookieFlags = `Path=/; HttpOnly; SameSite=Lax; Max-Age=${Math.floor(SESSION_TTL_MS / 1000)}${IS_PROD ? '; Secure' : ''}`;
+        res.setHeader('Set-Cookie', `${SESSION_COOKIE}=${encodeURIComponent(token)}; ${cookieFlags}`);
+        return res.json(user);
+    } catch (error) {
+        return res.status(500).json({ detail: error.message });
     }
-    const token = crypto.randomBytes(24).toString('hex');
-    const user = { email: ADMIN_EMAIL, role: 'admin' };
-    sessions.set(token, user);
-    res.setHeader('Set-Cookie', `${SESSION_COOKIE}=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax`);
-    return res.json(user);
 });
 
-app.post('/api/auth/logout', (req, res) => {
+app.post('/api/auth/logout', async (req, res) => {
     const cookies = parseCookies(req);
     const token = cookies[SESSION_COOKIE];
-    if (token) sessions.delete(token);
+    if (token) {
+        try {
+            await Session.deleteOne({ tokenHash: hashSessionToken(token) });
+        } catch {
+            return res.status(503).json({ detail: 'Session revocation unavailable' });
+        }
+    }
     res.setHeader('Set-Cookie', `${SESSION_COOKIE}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax`);
     return res.json({ ok: true });
 });
@@ -690,7 +824,160 @@ app.post('/api/penalties/:reference/mark-paid', requireAdmin, async (req, res) =
     }
 });
 
-app.get('/api/evidence/:violationId/:kind', async (req, res) => {
+app.use('/api/evidence/:violationId/:kind', (req, res, next) => {
+    res.set('Cache-Control', 'private, no-store');
+    if (req.params.kind !== 'bundle' && !['frame', 'plate', 'ocr', 'video', 'before', 'after', 'plate_source', 'annotated'].includes(req.params.kind)) {
+        return res.status(404).json({ detail: 'Unknown evidence kind' });
+    }
+    next();
+});
+
+function imageEvidence(doc, kind) {
+    const plate = kind === 'plate' || kind === 'ocr';
+    const primary = plate ? 'plateImage' : 'evidenceImage';
+    const alternate = plate ? 'evidenceImage' : 'plateImage';
+    const field = doc[primary + 'Path'] || doc[primary] ? primary : alternate;
+    return { relPath: doc[field + 'Path'], expectedHash: doc[field + 'Hash'], legacy: doc[field] };
+}
+
+app.get('/api/evidence/:violationId/bundle/verify', requireAdmin, async (req, res) => {
+    try {
+        const doc = await findViolationDoc(req.params.violationId);
+        if (!doc) return res.status(404).json({ detail: 'Violation not found' });
+
+        const tamperedFields = [];
+        let plateOk = true;
+        let frameOk = true;
+        if (doc.plateImagePath) {
+            const pFile = readEvidenceFile(doc.plateImagePath, doc.plateImageHash);
+            plateOk = Boolean(pFile && pFile.verified);
+            if (!plateOk) tamperedFields.push('plate_image');
+        }
+        if (doc.evidenceImagePath) {
+            const fFile = readEvidenceFile(doc.evidenceImagePath, doc.evidenceImageHash);
+            frameOk = Boolean(fFile && fFile.verified);
+            if (!frameOk) tamperedFields.push('frame_image');
+        }
+
+        const bundleCheck = buildEvidenceBundle({
+            violation_id: doc.violation_id || String(doc._id),
+            numberplate: doc.numberplate,
+            violation_type: doc.violationType,
+            junction_id: doc.junction_id,
+            capture_ts_ms: doc.captureTsMs,
+            clock_skew_ms: doc.clockSkewMs,
+            signal_state: doc.signal_state,
+            plate_hash: doc.plateImageHash,
+            frame_hash: doc.evidenceImageHash,
+            signal_proof: doc.signalProof,
+        });
+        const sigRes = verifyEvidenceBundle(
+            bundleCheck.payload,
+            doc.evidenceBundleHash,
+            doc.evidenceBundleSig
+        );
+        if (!sigRes.ok && doc.evidenceBundleHash) {
+            tamperedFields.push('bundle_signature');
+        }
+
+        let signalChainOk = null;
+        if (doc.signalProof && doc.signalProof.entry_hash) {
+            try {
+                const gcUrl = process.env.GREEN_CORRIDOR_URL || 'http://127.0.0.1:5000';
+                const gcResp = await axios.post(`${gcUrl}/signal-audit/verify-entry`, doc.signalProof, {
+                    timeout: 1500,
+                    validateStatus: () => true,
+                });
+                signalChainOk = gcResp.status === 200 && Boolean(gcResp.data?.valid);
+                if (!signalChainOk) tamperedFields.push('signal_proof');
+            } catch (_) {
+                signalChainOk = null;
+            }
+        }
+
+        const integrityOk = plateOk && frameOk && (!doc.evidenceBundleHash || sigRes.ok) && (signalChainOk !== false);
+        return res.json({
+            violation_id: doc.violation_id || String(doc._id),
+            integrity_ok: integrityOk,
+            file_hashes_ok: plateOk && frameOk,
+            plate_hash_ok: plateOk,
+            frame_hash_ok: frameOk,
+            bundle_sig_ok: doc.evidenceBundleHash ? sigRes.ok : null,
+            signal_chain_ok: signalChainOk,
+            tampered_fields: tamperedFields,
+            bundle_hash: doc.evidenceBundleHash || null,
+            bundle: bundleCheck.payload,
+        });
+    } catch (error) {
+        return res.status(500).json({ detail: error.message });
+    }
+});
+
+app.get('/api/evidence/:violationId/bundle', requireAdmin, async (req, res) => {
+    try {
+        const doc = await findViolationDoc(req.params.violationId);
+        if (!doc) return res.status(404).json({ detail: 'Violation not found' });
+        const bundleCheck = buildEvidenceBundle({
+            violation_id: doc.violation_id || String(doc._id),
+            numberplate: doc.numberplate,
+            violation_type: doc.violationType,
+            junction_id: doc.junction_id,
+            capture_ts_ms: doc.captureTsMs,
+            clock_skew_ms: doc.clockSkewMs,
+            signal_state: doc.signal_state,
+            plate_hash: doc.plateImageHash,
+            frame_hash: doc.evidenceImageHash,
+            signal_proof: doc.signalProof,
+        });
+        return res.json({
+            violation_id: doc.violation_id || String(doc._id),
+            bundle: bundleCheck.payload,
+            bundle_hash: doc.evidenceBundleHash || bundleCheck.bundleHash,
+            bundle_sig: doc.evidenceBundleSig || null,
+            signal_proof: doc.signalProof || null,
+            has_persisted_bundle: Boolean(doc.evidenceBundleHash && doc.evidenceBundleSig),
+        });
+    } catch (error) {
+        return res.status(500).json({ detail: error.message });
+    }
+});
+
+app.get('/api/evidence/:violationId/:kind/verify', requireAdmin, async (req, res) => {
+    try {
+        const doc = await findViolationDoc(req.params.violationId);
+        if (!doc) return res.status(404).json({ detail: 'Violation not found' });
+        if (req.params.kind === 'video') return res.status(400).json({ detail: 'Video hashes unavailable' });
+        const { relPath, expectedHash, legacy } = imageEvidence(doc, req.params.kind);
+        if (relPath) {
+            const fileObj = readEvidenceFile(relPath, expectedHash);
+            if (!fileObj) return res.status(404).json({ detail: 'Evidence file missing from storage', integrity_ok: false });
+            return res.json({
+                violation_id: doc.violation_id || String(doc._id),
+                kind: req.params.kind,
+                storage: 'file',
+                expected_sha256: expectedHash || null,
+                actual_sha256: fileObj.sha256,
+                integrity_ok: fileObj.verified,
+            });
+        }
+        const b64 = legacy;
+        if (b64) {
+            const hash = sha256Hex(Buffer.from(b64, 'base64'));
+            return res.json({ violation_id: doc.violation_id || String(doc._id), kind: req.params.kind, storage: 'legacy-base64', actual_sha256: hash, integrity_ok: null });
+        }
+        return res.json({ violation_id: doc.violation_id || String(doc._id), kind: req.params.kind, storage: 'none', integrity_ok: null });
+    } catch (error) {
+        return res.status(500).json({ detail: error.message });
+    }
+});
+
+app.get('/api/evidence/:violationId/:kind/sign', requireAdmin, async (req, res) => {
+    const { violationId, kind } = req.params;
+    const { exp, sig } = signEvidenceToken(violationId, kind, 300);
+    return res.json({ url: `/api/evidence/${encodeURIComponent(violationId)}/${encodeURIComponent(kind)}?exp=${exp}&sig=${sig}`, exp });
+});
+
+app.get('/api/evidence/:violationId/:kind', requireAdminOrSignedEvidence, async (req, res) => {
     try {
         const doc = await findViolationDoc(req.params.violationId);
         if (!doc) return res.status(404).json({ detail: 'Violation not found' });
@@ -712,12 +999,28 @@ app.get('/api/evidence/:violationId/:kind', async (req, res) => {
             return upstream.data.pipe(res);
         }
 
-        const base64Data = (kind === 'plate' || kind === 'ocr')
-            ? (doc.plateImage || doc.evidenceImage)
-            : (doc.evidenceImage || doc.plateImage);
+        const { relPath, expectedHash, legacy } = imageEvidence(doc, kind);
+        if (relPath) {
+            const fileObj = readEvidenceFile(relPath, expectedHash);
+            if (fileObj) {
+                res.setHeader('X-Content-SHA256', fileObj.sha256);
+                res.setHeader('X-Evidence-Storage', 'file');
+                res.setHeader('X-Evidence-Integrity', fileObj.verified ? 'OK' : 'TAMPERED');
+                if (!fileObj.verified) {
+                    return res.status(409).json({ detail: 'Evidence integrity check failed (SHA-256 mismatch)' });
+                }
+                res.setHeader('Content-Type', 'image/jpeg');
+                return res.send(fileObj.buffer);
+            }
+        }
+
+        if (relPath) return res.status(404).json({ detail: 'Evidence file missing from storage' });
+        const base64Data = legacy;
 
         if (base64Data) {
             const buf = Buffer.from(base64Data, 'base64');
+            res.setHeader('X-Content-SHA256', sha256Hex(buf));
+            res.setHeader('X-Evidence-Storage', 'legacy-base64');
             res.setHeader('Content-Type', 'image/jpeg');
             return res.send(buf);
         }
@@ -761,4 +1064,8 @@ app.get('/api/export.csv', requireAdmin, async (req, res) => {
     }
 });
 
-app.listen(3000, () => console.log('Server running on port 3000'));
+if (require.main === module) {
+    const PORT = Number(process.env.PORT) || 3000;
+    app.listen(PORT, () => console.log(`Server running on port ${PORT}`));
+}
+module.exports = app;

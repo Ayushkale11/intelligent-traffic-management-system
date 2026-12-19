@@ -330,6 +330,12 @@ button:disabled {
     border: 1px solid #22c55e;
 }
 
+.status-yellow {
+    background: #3b2d00;
+    color: #fde047;
+    border: 1px solid #facc15;
+}
+
 .status-red {
     background: #2f1014;
     color: #fca5a5;

@@ -507,7 +507,7 @@ def process_video_file(
         out_h = src_h - (src_h % 2)
 
     normalized_signal = str(signal_state or "GREEN").strip().upper()
-    if normalized_signal not in ("RED", "GREEN"):
+    if normalized_signal not in ("RED", "GREEN", "YELLOW"):
         normalized_signal = "UNKNOWN"
     stop_line_y = int(out_h * float(stop_line_ratio))
 
@@ -660,7 +660,7 @@ def process_video_file(
             for box, label, color in last_draw_items:
                 _draw_box(proc_frame, box, label, color)
 
-            line_color = {"RED": (0, 0, 255), "GREEN": (0, 220, 100)}.get(normalized_signal, (160, 160, 160))
+            line_color = {"RED": (0, 0, 255), "GREEN": (0, 220, 100), "YELLOW": (0, 220, 255)}.get(normalized_signal, (160, 160, 160))
             cv2.line(proc_frame, (0, stop_line_y), (out_w, stop_line_y), line_color, 2)
             cv2.putText(
                 proc_frame,

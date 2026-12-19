@@ -39,24 +39,48 @@ def _get_demand_model():
 get_models()
 
 
-def _resolve_signal_state(requested_state, junction_id, approach="N"):
-    """Resolve explicit RED/GREEN signal or fetch live state from Green Corridor."""
+def _resolve_signal_snapshot(requested_state, junction_id, approach="N", at_ts_ms=None, skew_ms=250):
+    """Fetch capture-time signal state + signed audit proof from Green Corridor."""
     val = str(requested_state or "AUTO").strip().upper()
-    if val in ("RED", "GREEN"):
-        return val
+    if val == "ALL_RED":
+        return {"signal_state": "RED", "signal_proof": None, "capture_ts_ms": at_ts_ms or int(time.time() * 1000), "clock_skew_ms": skew_ms}
+    if val in ("RED", "GREEN", "YELLOW"):
+        return {"signal_state": val, "signal_proof": None, "capture_ts_ms": at_ts_ms or int(time.time() * 1000), "clock_skew_ms": skew_ms}
+    capture_ms = int(at_ts_ms if at_ts_ms is not None else time.time() * 1000)
     try:
+        params = {"approach": approach, "skew_ms": int(skew_ms)}
+        if at_ts_ms is not None:
+            params["at_ts_ms"] = capture_ms
         resp = requests.get(
             f"{GREEN_CORRIDOR_URL}/signal-state/{junction_id}",
-            params={"approach": approach},
+            params=params,
             timeout=0.6,
         )
         if resp.status_code == 200:
-            state = str(resp.json().get("signal_state", "UNKNOWN")).upper()
-            if state in ("RED", "GREEN"):
-                return state
+            payload = resp.json()
+            state = str(payload.get("signal_state", "UNKNOWN")).upper()
+            if state == "ALL_RED":
+                norm = "RED"
+            elif state in ("RED", "GREEN", "YELLOW"):
+                norm = state
+            else:
+                norm = "UNKNOWN"
+            return {
+                "signal_state": norm,
+                "raw_signal_state": state,
+                "ambiguous_transition": bool(payload.get("ambiguous_transition", False)),
+                "signal_proof": payload.get("signal_proof"),
+                "capture_ts_ms": capture_ms,
+                "clock_skew_ms": int(skew_ms),
+            }
     except Exception:
         pass
-    return "UNKNOWN"
+    return {"signal_state": "UNKNOWN", "signal_proof": None, "capture_ts_ms": capture_ms, "clock_skew_ms": int(skew_ms)}
+
+
+def _resolve_signal_state(requested_state, junction_id, approach="N"):
+    """Resolve an explicit signal or fetch live state from Green Corridor."""
+    return _resolve_signal_snapshot(requested_state, junction_id, approach=approach)["signal_state"]
 
 
 def _cleanup_old_videos(max_age_seconds=3600):
@@ -88,7 +112,9 @@ def process_video():
     approach = (request.form.get("approach") or "N").strip().upper()
     mode = (request.form.get("signal_state") or "AUTO").strip().upper()
     direction = request.form.get("direction", "down")
-    if mode not in ("AUTO", "RED", "GREEN") or approach not in ("N", "S", "E", "W") or direction not in ("up", "down"):
+    if mode == "ALL_RED":
+        mode = "RED"
+    if mode not in ("AUTO", "RED", "GREEN", "YELLOW") or approach not in ("N", "S", "E", "W") or direction not in ("up", "down"):
         return jsonify(error="Invalid signal, approach or crossing direction"), 400
 
     temp_in = tempfile.NamedTemporaryFile(suffix=suffix, delete=False)
@@ -99,15 +125,15 @@ def process_video():
     out_path = os.path.join(PROCESSED_DIR, video_id)
 
     last_check = None
-    cached = "UNKNOWN"
+    last_snapshot = _resolve_signal_snapshot(mode, junction_id, approach)
 
     def live_signal():
-        nonlocal last_check, cached
+        nonlocal last_check, last_snapshot
         now = time.monotonic()
         if last_check is None or now - last_check >= 1:
-            cached = _resolve_signal_state("AUTO", junction_id, approach)
+            last_snapshot = _resolve_signal_snapshot("AUTO", junction_id, approach)
             last_check = now
-        return cached
+        return last_snapshot["signal_state"]
 
     try:
         stop_line_ratio = min(0.95, max(0.2, float(request.form.get("stop_line_ratio", 0.85))))
@@ -128,6 +154,9 @@ def process_video():
         return jsonify({
             "video_id": video_id,
             "video_url": f"/video/{video_id}",
+            "signal_proof": last_snapshot.get("signal_proof"),
+            "capture_ts_ms": last_snapshot.get("capture_ts_ms"),
+            "clock_skew_ms": last_snapshot.get("clock_skew_ms", 250),
             **result,
         })
     except Exception as exc:

@@ -18,8 +18,12 @@ import detector
 
 class CorridorTests(unittest.TestCase):
     def setUp(self):
-        for cache in (app.CAMERA_DEMAND_STORE, app.LATEST_JUNCTION_SIGNALS, app.JUNCTION_CONTROLLERS):
+        for cache in (app.CAMERA_DEMAND_STORE, app.LATEST_JUNCTION_SIGNALS, app.JUNCTION_CONTROLLERS,
+                      app.NORMAL_CONTROLLERS, app.CORRIDOR_QUEUES, app.ROUTE_CACHE):
             cache.clear()
+        app.SAFETY_EVENTS.clear()
+        app.MMU_FAULT_COUNT = 0
+        app.ACTIVE_POLICY_MODE = "density_fair"
         self.client = app.app.test_client()
         self.url = "/get-corridor-signals"
         self.feed = {"junction_id": "J0", "queues": {"N": 2}, "waits": {"N": 60}}
@@ -59,6 +63,331 @@ class CorridorTests(unittest.TestCase):
         }).json
         self.assertEqual(result["signals"][0]["mode"], "RULE_HARD_LOCK")
 
+    def test_policy_modes_and_benchmark(self):
+        self.assertEqual(self.client.post("/policy-mode", json={"policy_mode": "unknown"}).status_code, 400)
+        self.assertEqual(self.client.post("/policy-mode", json={"policy_mode": "fixed_time"}).status_code, 200)
+        r1 = self.client.post(self.url, json={
+            "dt_s": 1.0,
+            "junctions": [{"id": 0, "n_queue": 1, "s_queue": 1, "e_queue": 25, "w_queue": 25}],
+        }).get_json()["signals"][0]
+        self.assertEqual(r1["mode"], "FIXED_TIME")
+        self.assertEqual(r1["green_approaches"], ["N", "S"])
+        r2 = self.client.post(self.url, json={
+            "dt_s": 15.0,
+            "junctions": [{"id": 0, "n_queue": 1, "s_queue": 1, "e_queue": 25, "w_queue": 25}],
+        }).get_json()["signals"][0]
+        # Safe phase transition must pass through YELLOW -> ALL_RED -> GREEN
+        self.assertEqual(r2["phase_color"], "YELLOW")
+        self.assertEqual(r2["yellow_approaches"], ["N", "S"])
+        self.assertEqual(r2["green_approaches"], [])
+        self.assertEqual(self.client.get("/signal-state/J0?approach=N").get_json()["signal_state"], "YELLOW")
+
+        r3_ar = self.client.post(self.url, json={
+            "dt_s": 3.0,
+            "junctions": [{"id": 0, "n_queue": 1, "s_queue": 1, "e_queue": 25, "w_queue": 25}],
+        }).get_json()["signals"][0]
+        self.assertEqual(r3_ar["phase_color"], "ALL_RED")
+        self.assertEqual(r3_ar["green_approaches"], [])
+        self.assertEqual(self.client.get("/signal-state/J0?approach=E").get_json()["signal_state"], "ALL_RED")
+
+        r4 = self.client.post(self.url, json={
+            "dt_s": 2.0,
+            "junctions": [{"id": 0, "n_queue": 1, "s_queue": 1, "e_queue": 25, "w_queue": 25}],
+        }).get_json()["signals"][0]
+        self.assertEqual(r4["phase_color"], "GREEN")
+        self.assertEqual(r4["green_approaches"], ["E", "W"])
+        self.client.post("/policy-mode", json={"policy_mode": "density_fair"})
+
+        bench = self.client.get("/benchmark-policies?steps=80&seed=42")
+        self.assertEqual(bench.status_code, 200)
+        results = bench.get_json()["results"]
+        self.assertEqual(len(results), 10)
+        self.assertTrue(all(x["ambulance_trip_s"] is None for x in results))
+        self.assertTrue(all(x["trip_time_saved_vs_fixed_s"] is None for x in results))
+        self.assertEqual(self.client.get("/benchmark-policies?steps=bad").status_code, 400)
+        corridor = [x for x in results if x["green_corridor"]]
+        self.assertTrue(all(x["ambulance_delay_s"] <= results[0]["ambulance_delay_s"] for x in corridor))
+
+        self.assertEqual(self.client.post("/policy-mode", json={"policy_mode": "ppo_v3"}).status_code, 200)
+        r3 = self.client.post(self.url, json={
+            "dt_s": 1.0,
+            "junctions": [{"id": i, "n_queue": 15, "s_queue": 15, "e_queue": 1, "w_queue": 1} for i in range(4)],
+        }).get_json()["signals"]
+        self.assertEqual(len(r3), 4)
+        self.client.post("/policy-mode", json={"policy_mode": "density_fair"})
+
+    def test_reservation_survives_eta_change_then_releases(self):
+        ns = {"id": "ns", "lat": -0.0005, "lng": 0, "speed_mps": 10,
+              "route_coordinates": [[-0.001, 0], [0.001, 0]]}
+        ew = {"id": "ew", "lat": 0, "lng": -0.001, "speed_mps": 10,
+              "route_coordinates": [[0, -0.001], [0, 0.001]]}
+
+        def grant(*vehicles):
+            data = self.client.post(self.url, json={
+                "junctions": [{"id": 0, "lat": 0, "lng": 0}],
+                "ambulances": list(vehicles),
+            }).json
+            return data["signals"][0]["granted_ambulance"]
+
+        self.assertEqual(grant(ns, ew), "ns")
+        ns["speed_mps"] = 0
+        ew["lng"] = -0.0002
+        self.assertEqual(grant(ew, ns), "ns")
+        ns["lat"] = 0.00005
+        self.assertEqual(grant(ns, ew), "ns")
+        ns["lat"] = 0.0002
+        self.assertEqual(grant(ns, ew), "ew")
+        self.assertIsNone(grant())
+
+    def test_shadow_controller_is_independent(self):
+        payload = {"start_trip": True, "compare_trip": True, "policy_mode": "fixed_time",
+                   "junctions": [{"id": 1, "lat": 0, "lng": 0}],
+                   "amb_active": True, "amb_lng": -0.0004, "speed_mps": 10,
+                   "route_coordinates": [[0, -0.0004], [0, 0.001]]}
+        sig = self.client.post(self.url, json=payload).json["signals"][0]
+        self.assertEqual(sig["green_approaches"], ["E", "W"])
+        self.assertEqual(sig["normal"]["green_approaches"], ["N", "S"])
+        self.assertFalse(app.NORMAL_CONTROLLERS[1]["was_emergency"])
+        self.assertTrue(app.JUNCTION_CONTROLLERS[1]["was_emergency"])
+
+    def test_ppo_observation_and_slot_mapping(self):
+        q = dict(zip(app.APPROACHES, [3, 6, 9, 12]))
+        w = dict.fromkeys(app.APPROACHES, 23)
+        with patch.object(app, "get_ppo_model") as model:
+            model.return_value.predict.return_value = (1, None)
+            app.step_ppo_controller(0, q, w, 1, app.SIGNAL_CONFIG, stateful=False)
+            obs = model.return_value.predict.call_args.args[0]
+            np.testing.assert_allclose(obs[4:8], [.1, .2, .3, .4])
+        with patch.object(app, "get_ppo_v3_model") as model:
+            model.return_value.predict.return_value = ([0, 1, 0, 1], None)
+            results = app.step_ppo_v3_batch([(i, q, w) for i in range(4)], 1,
+                                            app.SIGNAL_CONFIG, stateful=False, overridden={0})
+            self.assertNotIn(0, results)
+            self.assertEqual(results[1]["green_approaches"], ["E", "W"])
+
+    def test_multi_ambulance_conflict_resolution(self):
+        result = self.client.post(self.url, json={
+            "junctions": [{"id": 0, "lat": 33.75, "lng": -84.39}],
+            "ambulances": [
+                {
+                    "id": "AMB-NS", "lat": 33.7495, "lng": -84.39, "heading": 0, "speed_mps": 10.0,
+                    "route_coordinates": [[33.7495, -84.39], [33.7505, -84.39]],
+                },
+                {
+                    "id": "AMB-EW", "lat": 33.75, "lng": -84.3910, "heading": 90, "speed_mps": 10.0,
+                    "route_coordinates": [[33.75, -84.3910], [33.75, -84.3890]],
+                },
+            ],
+        }).get_json()
+        conflicts = result["corridor_summary"]["conflicts"]
+        self.assertEqual(len(conflicts), 1)
+        self.assertEqual(conflicts[0]["winner_ambulance"], "AMB-NS")
+        self.assertEqual(conflicts[0]["deferred_ambulance"], "AMB-EW")
+        self.assertEqual(result["signals"][0]["green_approaches"], ["N", "S"])
+
+    def test_mmu_conflict_monitor_forces_all_red(self):
+        state = app._new_junction_state()
+        res = app.apply_safety_interlock(0, state, ["N", "E"], 1.0, app.resolve_signal_config())
+        self.assertFalse(res["mmu_ok"])
+        self.assertEqual(res["phase_color"], "ALL_RED")
+        self.assertEqual(res["green_approaches"], [])
+        self.assertEqual(app.MMU_FAULT_COUNT, 1)
+        status = self.client.get("/safety-status").get_json()
+        self.assertEqual(status["mmu_fault_count"], 1)
+        self.assertEqual(status["recent_events"][-1]["type"], "MMU_CONFLICT_FAULT")
+
+    def test_failsafe_recovery_and_spillback(self):
+        # 1. Expired camera feed triggers FAILSAFE_LOCAL mode
+        self.client.post("/camera-demand", json=self.feed)
+        app.CAMERA_DEMAND_STORE["0"]["updated_at"] -= 150
+        sig = self.tick()
+        self.assertEqual(sig["demand_source"], "simulated")
+        self.assertEqual(sig["controller_health"], "FAILSAFE_LOCAL")
+        self.assertEqual(sig["fallback_reason"], "camera_feed_expired")
+
+        # 2. Emergency preemption release activates post-corridor recovery window
+        app.CAMERA_DEMAND_STORE.clear()
+        self.client.post(self.url, json={
+            "junctions": [{"id": 5, "lat": 0, "lng": 0}],
+            "amb_active": True, "amb_lat": 0, "amb_lng": 0,
+            "route_coordinates": [[0, 0], [0.001, 0]], "speed_mps": 10,
+        })
+        released = self.client.post(self.url, json={
+            "junctions": [{"id": 5, "lat": 0, "lng": 0, "n_queue": 4, "e_queue": 10}],
+            "amb_active": False, "dt_s": 1.0,
+        }).get_json()["signals"][0]
+        self.assertTrue(released["recovery_active"])
+        self.assertGreater(released["recovery_remaining_s"], 0.0)
+
+        # 3. Anti-spillback gates downstream-blocked approaches red / holds ALL_RED
+        held = self.client.post(self.url, json={
+            "junctions": [{
+                "id": 9, "n_queue": 10, "s_queue": 0, "e_queue": 0, "w_queue": 0,
+                "downstream_occupancy": {"N": 0.96},
+            }],
+        }).get_json()["signals"][0]
+        self.assertEqual(held["spillback_gated"], ["N"])
+        self.assertEqual(held["mode"], "SPILLBACK_HOLD")
+        self.assertEqual(held["phase_color"], "ALL_RED")
+
+    def test_switch_keeps_clearance_and_green_clock(self):
+        def tick(policy, dt, jid):
+            return self.client.post(self.url, json={
+                "junctions": [{"id": jid, "e_queue": 12, "n_queue": 1}],
+                "config": {"enable_clearance": False, "yellow_s": 0, "all_red_s": 0},
+                "policy_mode": policy, "dt_s": dt,
+            }).json["signals"][0]
+        self.assertEqual(tick("density_fair", 1, 1)["green_approaches"], ["E"])
+        yellow = tick("fixed_time", 1, "J1")
+        self.assertEqual(yellow["phase_color"], "YELLOW")
+        self.assertEqual(yellow["clearance_remaining_s"], 3)
+        self.assertGreater(yellow["approach_waits"]["N"], 0)
+        self.assertEqual(tick("fixed_time", 3, 1)["phase_color"], "ALL_RED")
+        green = tick("fixed_time", 2, 1)
+        self.assertEqual(green["green_approaches"], ["N", "S"])
+        self.assertEqual(green["remaining_green_s"], 15)
+
+    def test_single_dispatch_and_invalid_inputs(self):
+        with patch.object(app, "DISPATCH_AUTH_REQUIRED", True):
+            self.assertEqual(self.client.post("/get-signal", json={"amb_active": True}).status_code, 401)
+        for data in ({"ambulances": [None]}, {"junctions": [{"id": 1}, {"id": "J1"}]},
+                     {"dt_s": "inf"}, {"junctions": [{"lat": "bad"}]}):
+            self.assertEqual(self.client.post(self.url, json=data).status_code, 400)
+        self.assertFalse(app.JUNCTION_CONTROLLERS)
+
+    def test_emergency_spillback_and_recovery_priority(self):
+        j = {"id": 0, "n_queue": 30, "w_queue": 2, "e_queue": 9, "w_wait": 40,
+             "downstream_occupancy": {"S": 0.90}}
+        payload = {"junctions": [j], "amb_active": True, "speed_mps": 8,
+                   "route_coordinates": [[0, 0], [0.001, 0]], "policy_mode": "fixed_time"}
+        held = self.client.post(self.url, json=payload).json["signals"][0]
+        self.assertNotIn("S", held["green_approaches"])
+        self.assertIsNone(held["granted_ambulance"])
+        payload["amb_active"] = False
+        for _ in range(6):
+            result = self.client.post(self.url, json=payload).json["signals"][0]
+        self.assertEqual(result["mode"], "CORRIDOR_RECOVERY")
+        self.assertEqual(result["green_approaches"], ["W"])
+
+    def test_expired_camera_skips_ppo_update(self):
+        self.client.post("/camera-demand", json=self.feed)
+        app.CAMERA_DEMAND_STORE["0"]["updated_at"] -= 150
+        with patch.object(app, "get_ppo_v3_model", return_value=None):
+            result = self.client.post(self.url, json={"policy_mode": "ppo_v3",
+                "junctions": [{"id": 0, "e_queue": 2}]}).json["signals"][0]
+        self.assertEqual(result["mode"], "FAILSAFE_LOCAL")
+        self.assertEqual(result["remaining_green_s"], 15)
+        self.assertEqual(result["approach_waits"]["E"], 1)
+
+    def test_route_cache_and_linear_fallback(self):
+        body = {"start": {"lat": 33.7495, "lng": -84.3895}, "end": {"lat": 33.7527, "lng": -84.3875}}
+        with patch.object(app.requests, "get", side_effect=OSError("offline")):
+            fb = self.client.post("/get-route", json=body).get_json()
+        self.assertEqual(fb["route_source"], "fallback_linear")
+        self.assertGreater(len(fb["routes"][0]["geometry"]["coordinates"]), 2)
+
+        ok_resp = SimpleNamespace(status_code=200, json=lambda: {
+            "code": "Ok", "routes": [{"geometry": {"type": "LineString", "coordinates": [[-84.3895, 33.7495], [-84.3875, 33.7527]]}}]
+        })
+        with patch.object(app.requests, "get", return_value=ok_resp):
+            live = self.client.post("/get-route", json=body).get_json()
+        self.assertEqual(live["route_source"], "osrm")
+        with patch.object(app.requests, "get", side_effect=OSError("offline")):
+            cached = self.client.post("/get-route", json=body).get_json()
+        self.assertEqual(cached["route_source"], "cache")
+
+    def test_driver_auth_and_dispatch_tokens(self):
+        app.REVOKED_DISPATCH_TOKENS.clear()
+        self.assertEqual(self.client.post("/auth/driver-login", json={"driver_id": "driver1", "password": "wrong"}).status_code, 401)
+        login = self.client.post("/auth/driver-login", json={"driver_id": "driver1", "password": "1234"})
+        self.assertEqual(login.status_code, 200)
+        token = login.get_json()["dispatch_token"]
+        self.assertEqual(self.client.get("/auth/driver-me", headers={"Authorization": f"Bearer {token}"}).status_code, 200)
+
+        emerg_payload = {
+            "junctions": [{"id": 0, "lat": 0, "lng": 0}],
+            "amb_active": True, "amb_lat": 0, "amb_lng": 0,
+            "route_coordinates": [[0, 0], [0.001, 0]], "speed_mps": 10,
+        }
+        # Bad token is always rejected
+        self.assertEqual(
+            self.client.post(self.url, json=emerg_payload, headers={"Authorization": "Bearer bad|sig"}).status_code,
+            401,
+        )
+        # When DISPATCH_AUTH_REQUIRED is on, unsigned emergency preemption is rejected
+        anon = app.app.test_client()
+        with patch.object(app, "DISPATCH_AUTH_REQUIRED", True):
+            self.assertEqual(anon.post(self.url, json=emerg_payload).status_code, 401)
+            ok_cookie = self.client.post(self.url, json=emerg_payload)
+            self.assertEqual(ok_cookie.status_code, 200)
+            ok_bearer = anon.post(self.url, json=emerg_payload, headers={"Authorization": f"Bearer {token}"})
+            self.assertEqual(ok_bearer.status_code, 200)
+        # Logout revokes the token
+        self.client.post("/auth/driver-logout", headers={"Authorization": f"Bearer {token}"})
+        self.assertEqual(anon.get("/auth/driver-me", headers={"Authorization": f"Bearer {token}"}).status_code, 401)
+        self.assertEqual(self.client.get("/auth/driver-me").status_code, 401)
+
+    def test_signal_audit_chain_and_skew_lookup(self):
+        app.SIGNAL_AUDIT_LOGS.clear()
+        e0 = app.append_signal_audit("0", "GREEN", ["N", "S"], [], "DENSITY_FAIR", True, ts_ms=10000)
+        e1 = app.append_signal_audit("0", "YELLOW", [], ["N", "S"], "DENSITY_FAIR", True, ts_ms=25000)
+        self.assertEqual(e1["prev_hash"], e0["entry_hash"])
+        # Duplicate identical state is deduplicated
+        e1_dup = app.append_signal_audit("0", "YELLOW", [], ["N", "S"], "DENSITY_FAIR", True, ts_ms=25500)
+        self.assertEqual(e1_dup["seq"], e1["seq"])
+        app.append_signal_audit("0", "ALL_RED", [], [], "DENSITY_FAIR", True, ts_ms=28000)
+
+        ver = self.client.get("/signal-audit/J0/verify").get_json()
+        self.assertTrue(ver["chain_valid"])
+        self.assertEqual(ver["entry_count"], 3)
+
+        # Unambiguous GREEN lookup well inside phase
+        ok_lookup = self.client.get("/signal-state/J0?approach=N&at_ts_ms=15000&skew_ms=250").get_json()
+        self.assertEqual(ok_lookup["signal_state"], "GREEN")
+        self.assertFalse(ok_lookup["ambiguous_transition"])
+        self.assertEqual(ok_lookup["signal_proof"]["entry_hash"], e0["entry_hash"])
+
+        # Boundary lookup within ±250ms of transition flags AMBIGUOUS_TRANSITION
+        amb_lookup = self.client.get("/signal-state/J0?approach=N&at_ts_ms=25100&skew_ms=250").get_json()
+        self.assertEqual(amb_lookup["signal_state"], "AMBIGUOUS_TRANSITION")
+        self.assertTrue(amb_lookup["ambiguous_transition"])
+
+        # Verify-entry endpoint accepts valid entry and rejects tampered entry
+        self.assertEqual(self.client.post("/signal-audit/verify-entry", json=e1).status_code, 200)
+        bad = dict(e1)
+        bad["phase_color"] = "GREEN"
+        self.assertEqual(self.client.post("/signal-audit/verify-entry", json=bad).status_code, 409)
+
+        # Tampering with stored chain breaks verification
+        app.SIGNAL_AUDIT_LOGS["0"]["entries"][1]["ts_ms"] += 1
+        broken = self.client.get("/signal-audit/J0/verify").get_json()
+        self.assertFalse(broken["chain_valid"])
+        self.assertEqual(broken["broken_seq"], 1)
+
+    def test_actuated_max_pressure_and_fairness_benchmark(self):
+        cfg = app.resolve_signal_config()
+        q = {"N": 12.0, "S": 10.0, "E": 1.0, "W": 0.0}
+        w = {"N": 0.0, "S": 0.0, "E": 0.0, "W": 0.0}
+        act = app.step_active_policy("actuated", 0, q, w, 1.0, cfg, stateful=False)
+        mp = app.step_active_policy("max_pressure", 0, q, w, 1.0, cfg, stateful=False)
+        self.assertEqual(act["policy_tag"], "ACTUATED")
+        self.assertEqual(mp["policy_tag"], "MAX_PRESSURE")
+        self.assertEqual(set(mp["green_approaches"]), {"N", "S"})
+
+        # Backpressure flips phase when downstream NS approaches are heavily saturated
+        mp_sat = app.step_active_policy(
+            "max_pressure", 0, {"N": 5.0, "S": 5.0, "E": 4.0, "W": 4.0}, w, 1.0, cfg,
+            stateful=False, downstream_queues={"N": 20.0, "S": 20.0, "E": 0.0, "W": 0.0},
+        )
+        self.assertEqual(set(mp_sat["green_approaches"]), {"E", "W"})
+
+        from benchmark_policies import run_policy_benchmark, _jains_fairness
+        self.assertAlmostEqual(_jains_fairness([10, 10, 10, 10]), 1.0, places=4)
+        self.assertLess(_jains_fairness([100, 0, 0, 0]), 0.3)
+        res = run_policy_benchmark(steps=60, seed=7)
+        modes = {r["policy_mode"] for r in res["results"]}
+        self.assertTrue({"fixed_time", "actuated", "max_pressure", "density_fair"}.issubset(modes))
+
 
 class CrossingTests(unittest.TestCase):
     def run_clip(self, signals, direction="down"):
@@ -91,7 +420,7 @@ class CrossingTests(unittest.TestCase):
         self.assertEqual(self.run_clip(["RED"] * 4, "up")[0]["frame"], 2)
 
     def test_no_crossing_across_phase_change(self):
-        for state in ("GREEN", "UNKNOWN"):
+        for state in ("GREEN", "YELLOW", "UNKNOWN"):
             self.assertFalse(self.run_clip([state, "RED"]))
             self.assertFalse(self.run_clip([state, state]))
 

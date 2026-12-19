@@ -32,6 +32,30 @@ python VD/camera_demand.py --video 0 --junction-id 0 --continuous
 
 Use a stream URL or video path in place of the webcam index. Calibrate with `--rois polygons.json`. Supply a JSON object keyed by N, S, E and W, each containing a polygon of normalized [x, y] pairs. The example polygons in `VD/camera_demand.py` assume an overhead view. Check the orientation and exclude outbound lanes before relying on counts.
 
+## Live policies and benchmark
+
+For PPO inference use an interpreter with `stable-baselines3` installed. If the backend virtual environment is available on Windows, launch the corridor backend with the following command in place of the first command above.
+
+```powershell
+& ".\Green Corridor\Vichaar2\backend\venv\Scripts\python.exe" "Green Corridor/Vichaar2/backend/app.py"
+```
+
+Select **Fixed-Time** (15 seconds per axis), **Fair Density**, **PPO v2** or **PPO v3**. The controller label identifies a Fair Density fallback if a model cannot load. PPO v3 operates on consecutive groups of four junctions. Queue counts approximate total vehicle counts because the dashboard has no separate moving vehicle input.
+
+**Run 4-Junction Benchmark** compares seven runs under identical generated demand for 180 simulated seconds with seed 42. Wait is the elapsed red wait per approach. Positive savings mean faster arrival than fixed timing. Short runs may end before arrival. The CLI accepts `python "Green Corridor/Vichaar2/backend/benchmark_policies.py" --steps 180 --seed 42`.
+
+Run `node test_dashboard.cjs` from the repository root to exercise the dashboard logic with Flask and simulated map and clock APIs. Set `CORRIDOR_PYTHON` to the absolute path of the backend interpreter and `REQUIRE_PPO=1` to require both models.
+
+## Local authentication and verification
+
+Set environment variables in the process that starts each service. The servers do not automatically load the root `.env.example`. Use distinct credentials and signing secrets. Set `DISPATCH_AUTH_REQUIRED=1` and `REQUIRE_API_AUTH=true` to exercise authenticated operation locally. Production mode requires configured passwords and enables both gates on their respective servers. Use HTTPS for production cookies. Driver revocation and controller state are in memory and assume a single Flask process.
+
+Use the same hostname across the admin and upload frontends and Express so the browser sends the admin session. API clients can also supply the operator key in `X-API-Key` on operator routes. Keep the key out of frontend bundles.
+
+Run `node TrafficVoilationMonitoring-main/backend/security.test.cjs` with local MongoDB running. It uses a disposable database and evidence directory, disables SMS, and checks sessions, operator access, signed links and evidence integrity. Image verification reports `integrity_ok: null` when no reference hash exists for legacy or absent images.
+
+Clearance uses simulated time supplied by the dashboard. Use one dashboard to drive the controller. The benchmark and normal-trip comparison include clearance time. Linear route fallback is for simulation only.
+
 ## Density-based signal control
 
 The YOLOv8 and ByteTrack service estimates occupancy from vehicle bottom centers. Wait time is the longest continuous nearly stationary track on each approach, using a movement tolerance of 1% of frame height. The service posts `junction_id`, `queues` and `waits` to `POST /get-corridor-signals`. The compatibility endpoint `/camera-demand` accepts the same measurements.
@@ -48,7 +72,7 @@ The corridor dashboard polls `/integration/overview` every four seconds. Express
 
 ## Ambulance green corridor
 
-Select a starting position and a hospital on the map, then choose **Activate Emergency Mode**. OSRM returns the driving route. As the simulated ambulance moves, the controller checks which junctions lie within 40 m of the remaining route. For each eligible junction, it estimates arrival time from **remaining road distance ÷ ambulance speed**. It also checks the direct distance between the ambulance and the junction.
+Select a starting position and a hospital on the map, then choose **Activate Emergency Mode**. OSRM returns the driving route. As the simulated ambulance moves, the controller checks which junctions lie within 40 m of the remaining route. For each eligible junction, it estimates arrival time from **remaining road distance ÷ desired speed**. It also checks the direct distance between the ambulance and the junction.
 
 | Junction condition | Signal decision |
 | --- | --- |
@@ -56,9 +80,11 @@ Select a starting position and a hospital on the map, then choose **Activate Eme
 | Arrival more than 14 s and at most 30 s away | Keep the local phase. Mark it as aligned if it already serves the ambulance approach. |
 | Arrival within 14 s and direct distance greater than 50 m | Give the route direction green to clear the queue ahead of the ambulance. |
 | Arrival within 14 s and direct distance at most 50 m | Hold green along the ambulance approach. |
-| Passed junction leaves the remaining corridor | Release priority and resume local control. |
+| Ambulance passes the junction by more than 12 m or leaves the active list | Serve the next waiting ambulance or resume local control. |
 
-The dashboard displays the current mode, ETA and upcoming junctions. Its **Time Saved** indicator is an estimate based on 2.5 seconds per vehicle cleared during an override or hold. Measuring trip-time savings requires a comparison in which signals and queues affect ambulance movement.
+The dashboard simulates two trips under the selected policy, starting from the same signal state with shared arrivals and independent queues. Within 75 m the ambulance slows for congestion or red and stops 24 m before a red junction. **Saved** shows normal time minus corridor time after both arrive. Speed controls playback. Camera observations apply to both runs.
+
+Select **Two-ambulance demo at J0** before starting to use synthetic perpendicular routes without OSRM. The first reservation goes to the earliest ETA. Later requests wait in order until the owner clears. The API expects a complete active vehicle list with stable IDs and routes on each tick. Use a single driving dashboard per backend because the junction clocks and reservations are shared.
 
 ## Vehicle detection and counting
 
@@ -95,7 +121,7 @@ The paths below are relative to each component’s own project directory.
 ## Next steps
 
 - Validate camera regions and wait estimates against field observations.
-- Compare fixed-time signals, local PPO, and PPO with ambulance priority under the same traffic arrivals and ambulance route. Measure ambulance trip time alongside delay on opposing approaches.
+- Extend the four-junction benchmark with per-vehicle delay on opposing approaches and multiple demand scenarios.
 - Evaluate vehicle counts against manually counted footage and verify complete rider-to-plate matches against labelled examples.
 
 ## Author and license

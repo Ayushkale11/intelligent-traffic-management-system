@@ -1,0 +1,152 @@
+const crypto = require('crypto');
+const fs = require('fs');
+const path = require('path');
+
+const EVIDENCE_DIR = path.resolve(
+    process.env.EVIDENCE_DIR || path.join(__dirname, 'evidence')
+);
+const EVIDENCE_SIGN_SECRET = process.env.EVIDENCE_SIGN_SECRET || crypto.randomBytes(32).toString('hex');
+
+fs.mkdirSync(EVIDENCE_DIR, { recursive: true });
+
+function safeId(value) {
+    return String(value || '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 64);
+}
+
+function sha256Hex(buffer) {
+    return crypto.createHash('sha256').update(buffer).digest('hex');
+}
+
+function normalizeKind(kind) {
+    return kind === 'plate' || kind === 'ocr' ? 'plate' : 'frame';
+}
+
+function resolveEvidencePath(violationId, kind) {
+    const id = safeId(violationId);
+    if (!id) return null;
+    const normalized = normalizeKind(kind);
+    const dir = path.join(EVIDENCE_DIR, id);
+    const full = path.resolve(dir, `${normalized}.jpg`);
+    if (!full.startsWith(EVIDENCE_DIR + path.sep)) return null;
+    return { dir, full, rel: path.join(id, `${normalized}.jpg`).replace(/\\/g, '/') };
+}
+
+function saveBase64Evidence(violationId, kind, base64Data) {
+    if (!base64Data) return { path: '', hash: '' };
+    const target = resolveEvidencePath(violationId, kind);
+    if (!target) return { path: '', hash: '' };
+    const cleaned = String(base64Data).replace(/^data:image\/[a-z]+;base64,/i, '');
+    const buffer = Buffer.from(cleaned, 'base64');
+    if (!buffer.length) return { path: '', hash: '' };
+    fs.mkdirSync(target.dir, { recursive: true });
+    fs.writeFileSync(target.full, buffer, { flag: 'wx' });
+    return {
+        path: target.rel,
+        hash: sha256Hex(buffer),
+    };
+}
+
+function readEvidenceFile(relPath, expectedHash = '') {
+    if (!relPath) return null;
+    const full = path.resolve(EVIDENCE_DIR, relPath);
+    if (!full.startsWith(EVIDENCE_DIR + path.sep) || !fs.existsSync(full)) {
+        return null;
+    }
+    const buffer = fs.readFileSync(full);
+    const hash = sha256Hex(buffer);
+    const verified = Boolean(expectedHash) && hash === expectedHash;
+    return { buffer, sha256: hash, verified, storage: 'file' };
+}
+
+function signEvidenceToken(violationId, kind, ttlSeconds = 300) {
+    const exp = Math.floor(Date.now() / 1000) + ttlSeconds;
+    const payload = JSON.stringify([violationId, kind, exp]);
+    const sig = crypto.createHmac('sha256', EVIDENCE_SIGN_SECRET).update(payload).digest('hex');
+    return { exp, sig };
+}
+
+function verifyEvidenceToken(violationId, kind, expStr, sig) {
+    if (typeof expStr !== 'string' || !/^\d+$/.test(expStr) ||
+        typeof sig !== 'string' || !/^[a-f0-9]{64}$/.test(sig)) return false;
+    const exp = parseInt(expStr, 10);
+    if (!Number.isFinite(exp) || Math.floor(Date.now() / 1000) >= exp) return false;
+    const payload = JSON.stringify([violationId, kind, exp]);
+    const expected = crypto.createHmac('sha256', EVIDENCE_SIGN_SECRET).update(payload).digest('hex');
+    const a = Buffer.from(String(sig), 'utf8');
+    const b = Buffer.from(expected, 'utf8');
+    return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
+function canonicalStringify(value) {
+    if (value === null || typeof value !== 'object') {
+        return JSON.stringify(value);
+    }
+    if (Array.isArray(value)) {
+        return `[${value.map(canonicalStringify).join(',')}]`;
+    }
+    const keys = Object.keys(value).sort();
+    return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalStringify(value[k])}`).join(',')}}`;
+}
+
+function buildEvidenceBundle({
+    violation_id,
+    numberplate,
+    violation_type,
+    junction_id,
+    capture_ts_ms,
+    clock_skew_ms = 250,
+    signal_state = 'n/a',
+    plate_hash = '',
+    frame_hash = '',
+    signal_proof = null,
+}) {
+    const payload = {
+        version: 1,
+        violation_id: String(violation_id || ''),
+        numberplate: String(numberplate || ''),
+        violation_type: String(violation_type || ''),
+        junction_id: String(junction_id || ''),
+        capture_ts_ms: Number.isFinite(Number(capture_ts_ms)) ? Number(capture_ts_ms) : null,
+        clock_skew_ms: Number.isFinite(Number(clock_skew_ms)) ? Number(clock_skew_ms) : 250,
+        signal_state: String(signal_state || 'n/a'),
+        plate_hash: String(plate_hash || ''),
+        frame_hash: String(frame_hash || ''),
+        signal_entry_hash: signal_proof?.entry_hash || '',
+        signal_seq: typeof signal_proof?.seq === 'number' ? signal_proof.seq : null,
+        signal_phase_color: signal_proof?.phase_color || '',
+        signal_sig: signal_proof?.sig || '',
+    };
+    const bundleHash = sha256Hex(Buffer.from(canonicalStringify(payload), 'utf8'));
+    const bundleSig = crypto.createHmac('sha256', EVIDENCE_SIGN_SECRET).update(bundleHash).digest('hex');
+    return { payload, bundleHash, bundleSig };
+}
+
+function verifyEvidenceBundle(payload, expectedHash, expectedSig) {
+    if (!payload || !expectedHash || !expectedSig) {
+        return { ok: false, hash_ok: false, sig_ok: false, reason: 'Missing bundle fields' };
+    }
+    const recomputedHash = sha256Hex(Buffer.from(canonicalStringify(payload), 'utf8'));
+    const hashOk = recomputedHash === expectedHash;
+    const recomputedSig = crypto.createHmac('sha256', EVIDENCE_SIGN_SECRET).update(recomputedHash).digest('hex');
+    const a = Buffer.from(String(expectedSig), 'utf8');
+    const b = Buffer.from(recomputedSig, 'utf8');
+    const sigOk = a.length === b.length && crypto.timingSafeEqual(a, b);
+    return {
+        ok: hashOk && sigOk,
+        hash_ok: hashOk,
+        sig_ok: sigOk,
+        recomputed_hash: recomputedHash,
+        reason: hashOk && sigOk ? 'OK' : (!hashOk ? 'Bundle hash mismatch' : 'Bundle signature mismatch'),
+    };
+}
+
+module.exports = {
+    EVIDENCE_DIR,
+    saveBase64Evidence,
+    readEvidenceFile,
+    sha256Hex,
+    signEvidenceToken,
+    verifyEvidenceToken,
+    buildEvidenceBundle,
+    verifyEvidenceBundle,
+};
