@@ -5,7 +5,15 @@ const path = require('path');
 const EVIDENCE_DIR = path.resolve(
     process.env.EVIDENCE_DIR || path.join(__dirname, 'evidence')
 );
-const EVIDENCE_SIGN_SECRET = process.env.EVIDENCE_SIGN_SECRET || crypto.randomBytes(32).toString('hex');
+// Evidence signatures must survive process restarts. Never silently generate an
+// ephemeral key: doing so makes previously issued evidence unverifiable.
+const EVIDENCE_SIGN_SECRET = process.env.EVIDENCE_SIGN_SECRET || '';
+if (!/^[a-fA-F0-9]{64}$/.test(EVIDENCE_SIGN_SECRET)) {
+    throw new Error(
+        'EVIDENCE_SIGN_SECRET must be set to exactly 64 hexadecimal characters (32 random bytes). ' +
+        'Generate one with: node -e "console.log(require(\'crypto\').randomBytes(32).toString(\'hex\'))"'
+    );
+}
 
 fs.mkdirSync(EVIDENCE_DIR, { recursive: true });
 
