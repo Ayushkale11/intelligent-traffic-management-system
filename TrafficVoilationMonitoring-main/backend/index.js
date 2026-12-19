@@ -44,9 +44,38 @@ const storage = multer.diskStorage({
         cb(null, uploadDir);
     },
     filename: function (req, file, cb) {
-        cb(null, `${Date.now()}-${file.originalname}`);
+        const safeName = path.basename(String(file.originalname || 'upload.bin')).replace(/[^A-Za-z0-9._-]/g, '_');
+        cb(null, `${Date.now()}-${crypto.randomBytes(4).toString('hex')}-${safeName}`);
     }
 });
+
+// Lightweight dependency-free in-memory rate limiter for auth & upload routes
+function createRateLimiter({ windowMs = 60000, max = 60 }) {
+    const hits = new Map();
+    return (req, res, next) => {
+        const key = req.ip || req.socket?.remoteAddress || 'unknown';
+        const now = Date.now();
+        const rec = hits.get(key);
+        if (!rec || now > rec.resetAt) {
+            hits.set(key, { count: 1, resetAt: now + windowMs });
+            return next();
+        }
+        rec.count += 1;
+        if (rec.count > max) {
+            res.setHeader('Retry-After', String(Math.ceil((rec.resetAt - now) / 1000)));
+            return res.status(429).json({ detail: 'Too many requests; please retry shortly.' });
+        }
+        return next();
+    };
+}
+const loginLimiter = createRateLimiter({ windowMs: 60000, max: Number(process.env.LOGIN_RATE_LIMIT_MAX) || 20 });
+const uploadLimiter = createRateLimiter({ windowMs: 60000, max: Number(process.env.UPLOAD_RATE_LIMIT_MAX) || 20 });
+const writeLimiter = createRateLimiter({ windowMs: 60000, max: Number(process.env.WRITE_RATE_LIMIT_MAX) || 120 });
+
+const MIN_DETECTION_CONFIDENCE = Number(process.env.MIN_DETECTION_CONFIDENCE) || 0.50;
+const MIN_OCR_CONFIDENCE = Number(process.env.MIN_OCR_CONFIDENCE) || 0.60;
+const ALLOWED_VIOLATION_TYPES = new Set(['Without Helmet', 'Red Light Violation', 'Observed Traffic Plate']);
+const VALID_APPROACHES = new Set(['N', 'S', 'E', 'W']);
 
 const accountSid = process.env.TWILIO_ACCOUNT_SID || '';
 const authToken = process.env.TWILIO_AUTH_TOKEN || '';
@@ -195,30 +224,46 @@ function toDashboardViolation(doc) {
         registration: plate
     } : null;
 
+    const evidenceIntegrity = doc.evidenceBundleHash && doc.evidenceBundleSig
+        ? (doc.plateImageHash && doc.evidenceImageHash ? 'VERIFIED' : 'INCOMPLETE')
+        : ((doc.plateImagePath || doc.evidenceImagePath) ? 'FILE_HASHED' : (hasFrameImg ? 'LEGACY' : 'INCOMPLETE'));
+    const signalVerStatus = doc.signalVerificationStatus || (doc.signalProof ? 'UNVERIFIED' : (doc.signal_state === 'UNKNOWN' ? 'UNKNOWN' : 'UNVERIFIED'));
+    const detConf = typeof doc.detectionConfidence === 'number' ? doc.detectionConfidence : conf;
+    const ocrConf = typeof doc.ocrConfidence === 'number' ? doc.ocrConfidence : conf;
+    const sigConf = typeof doc.signalConfidence === 'number' ? doc.signalConfidence : (signalVerStatus === 'VERIFIED' ? 1.0 : 0.0);
+
     return {
         id,
         violation_id: id,
         junction_id: doc.junction_id || 'Junction 1',
+        approach: doc.approach || 'N',
         camera_id: doc.camera_id || (doc.source === 'image' ? 'Image Upload' : 'Video Upload'),
         movement_id: doc.timestamp || (doc.frame != null ? `Frame ${doc.frame}` : doc.source || 'capture'),
         event_timestamp: doc.createdAt || new Date(),
+        capture_ts_ms: doc.captureTsMs ?? null,
+        frame_offset_ms: doc.frameOffsetMs ?? null,
         vehicle_class: doc.vehicle_class || 'vehicle',
         violation_type: doc.violationType || 'Without Helmet',
         suggested_registration: doc.suggested_registration || doc.numberplate || '',
         normalized_registration: doc.normalized_registration || '',
         raw_ocr: doc.numberplate || '',
-        ocr_confidence: conf,
-        ocr_selected_confidence: conf,
-        ocr_consensus_passed: true,
+        detection_confidence: detConf,
+        ocr_confidence: ocrConf,
+        signal_confidence: sigConf,
+        ocr_selected_confidence: ocrConf,
+        ocr_consensus_passed: ocrConf >= MIN_OCR_CONFIDENCE,
         ocr_votes: 1,
         ocr_consensus_agreement: 1,
         ocr_engine: 'EasyOCR',
-        plate_detection_confidence: conf,
+        plate_detection_confidence: detConf,
         vehicle_tracking_id: doc.vehicle_tracking_id || (doc.frame != null ? String(doc.frame) : '—'),
         signal_state: doc.signal_state || 'n/a',
+        signal_verification_status: signalVerStatus,
+        evidence_integrity_status: evidenceIntegrity,
+        approval_reasons: Array.isArray(doc.approvalReasons) ? doc.approvalReasons : [],
         crossing_confirmed: true,
         evidence_status: hasPlateImg ? 'complete' : 'plate_text_only',
-        required_evidence_complete: true,
+        required_evidence_complete: Boolean(doc.plateImageHash && doc.evidenceImageHash && doc.evidenceBundleHash && doc.evidenceBundleSig),
         has_plate_crop: true,
         has_plate_source_frame: true,
         has_before_frame: false,
@@ -227,19 +272,89 @@ function toDashboardViolation(doc) {
         has_annotated_frame: hasFrameImg,
         plate_image_sha256: doc.plateImageHash || '',
         evidence_image_sha256: doc.evidenceImageHash || '',
+        bundle_hash: doc.evidenceBundleHash || '',
         evidence_storage: (doc.plateImagePath || doc.evidenceImagePath) ? 'file' : (hasFrameImg ? 'legacy-base64' : 'none'),
         has_event_clip: Boolean(doc.videoId),
         event_clip_status: doc.videoId ? 'available' : 'none',
         calibration_version: 'yolo-v8',
         signal_timeline_version: doc.source || 'video',
         review_status: doc.review_status || 'pending_review',
+        penalty_status: penalty ? (penalty.auto_generated ? 'auto_generated' : 'approved_manual') : 'pending_review',
         payment_status: doc.payment_status || (penalty ? penalty.payment_status : 'unpaid'),
         penalty,
         review_history: doc.review_history || [],
-        ocr_alternatives: plate ? [{ text: plate, votes: 1, weight: conf }] : [],
-        ocr_sample_results: plate ? [{ frame_id: doc.frame ?? 0, raw_text: plate, engine: 'EasyOCR', confidence: conf, quality: 0.9 }] : [],
-        plate_detection_diagnostics: [{ frame_id: doc.frame ?? 0, reason: doc.violationType || 'Detected', confidence: conf, quality: { sharpness: 100, score: 0.9 } }]
+        ocr_alternatives: plate ? [{ text: plate, votes: 1, weight: ocrConf }] : [],
+        ocr_sample_results: plate ? [{ frame_id: doc.frame ?? 0, raw_text: plate, engine: 'EasyOCR', confidence: ocrConf, quality: 0.9 }] : [],
+        plate_detection_diagnostics: [{ frame_id: doc.frame ?? 0, reason: doc.violationType || 'Detected', confidence: detConf, quality: { sharpness: 100, score: 0.9 } }]
     };
+}
+
+function evaluateAutoApprovalPolicy({
+    cleanPlate,
+    violationType,
+    junction_id,
+    approach,
+    capture_ts_ms,
+    detConf,
+    ocrConf,
+    signalState,
+    signalVerificationStatus,
+    plateHash,
+    frameHash,
+    bundleOk,
+}) {
+    const reasons = [];
+    if (!isValidPlate(cleanPlate)) reasons.push('invalid_plate');
+    if (!ALLOWED_VIOLATION_TYPES.has(violationType) || violationType === 'Observed Traffic Plate') {
+        reasons.push('violation_type_requires_review');
+    }
+    if (!Number.isFinite(detConf) || detConf < MIN_DETECTION_CONFIDENCE) {
+        reasons.push('low_detection_confidence');
+    }
+    if (!Number.isFinite(ocrConf) || ocrConf < MIN_OCR_CONFIDENCE) {
+        reasons.push('low_ocr_confidence');
+    }
+    if (!junction_id || !VALID_APPROACHES.has(String(approach || '').toUpperCase())) {
+        reasons.push('missing_junction_or_approach');
+    }
+    if (!Number.isFinite(capture_ts_ms) || capture_ts_ms <= 0) {
+        reasons.push('missing_capture_timestamp');
+    }
+    if (!/^[a-f0-9]{64}$/i.test(plateHash || '') || !/^[a-f0-9]{64}$/i.test(frameHash || '')) {
+        reasons.push('missing_evidence_image_hashes');
+    }
+    if (!bundleOk) {
+        reasons.push('invalid_evidence_bundle');
+    }
+    if (violationType === 'Red Light Violation') {
+        if (signalVerificationStatus !== 'VERIFIED') {
+            reasons.push(`signal_${String(signalVerificationStatus || 'UNVERIFIED').toLowerCase()}`);
+        }
+        const s = String(signalState || '').toUpperCase();
+        if (s !== 'RED' && s !== 'ALL_RED') {
+            reasons.push('signal_not_unambiguous_red');
+        }
+    }
+    return { autoApproved: reasons.length === 0, reasons };
+}
+
+async function verifySignalProofRemote(signalProof) {
+    if (!signalProof || typeof signalProof !== 'object' || !signalProof.entry_hash || !signalProof.sig) {
+        return { valid: false, status: 'UNVERIFIED' };
+    }
+    try {
+        const gcUrl = process.env.GREEN_CORRIDOR_URL || 'http://127.0.0.1:5000';
+        const resp = await axios.post(`${gcUrl}/signal-audit/verify-entry`, signalProof, {
+            timeout: 1500,
+            validateStatus: () => true,
+        });
+        if (resp.status === 200 && resp.data?.valid === true) {
+            return { valid: true, status: 'VERIFIED' };
+        }
+        return { valid: false, status: resp.status === 409 ? 'INVALID' : 'UNKNOWN' };
+    } catch (_) {
+        return { valid: false, status: 'UNKNOWN' };
+    }
 }
 
 async function createChallanRecord({
@@ -249,14 +364,19 @@ async function createChallanRecord({
     violationType = 'Without Helmet',
     vehicle_class = 'vehicle',
     junction_id = 'Junction 1',
+    approach = 'N',
     signal_state = 'n/a',
     signal_proof = null,
+    signal_verification_status = null,
     capture_ts_ms = null,
+    frame_offset_ms = null,
     clock_skew_ms = 250,
     vehicle_tracking_id = '',
     timestamp = '',
     frame = null,
     confidence = null,
+    detection_confidence = null,
+    ocr_confidence = null,
     plateImage = '',
     evidenceImage = '',
     videoId = '',
@@ -293,26 +413,74 @@ async function createChallanRecord({
     const violationId = makeViolationId();
     const penaltyRef = `SIM-${violationId.replace(/^CHL-/, '')}`;
     const recipient = phonenumber || defaultPhone;
-    // A live signal sampled during playback cannot establish the capture-time phase.
-    const needsReview = violationType === 'Red Light Violation';
-    const isAuto = source === 'video' && !needsReview;
+    const normApproach = VALID_APPROACHES.has(String(approach || '').toUpperCase()) ? String(approach).toUpperCase() : '';
+    const resolvedCaptureTsMs = (capture_ts_ms !== null && capture_ts_ms !== '' && Number.isFinite(Number(capture_ts_ms)) && Number(capture_ts_ms) > 0)
+        ? Number(capture_ts_ms)
+        : null;
+    const resolvedFrameOffsetMs = (frame_offset_ms !== null && frame_offset_ms !== '' && Number.isFinite(Number(frame_offset_ms)))
+        ? Number(frame_offset_ms)
+        : null;
+    const resolvedSkewMs = Number.isFinite(Number(clock_skew_ms)) ? Number(clock_skew_ms) : 250;
+    const detConf = detection_confidence != null && Number.isFinite(Number(detection_confidence))
+        ? Number(detection_confidence)
+        : (confidence != null && Number.isFinite(Number(confidence)) ? Number(confidence) : null);
+    const ocrConf = ocr_confidence != null && Number.isFinite(Number(ocr_confidence))
+        ? Number(ocr_confidence)
+        : (confidence != null && Number.isFinite(Number(confidence)) ? Number(confidence) : null);
+
+    // Independently verify any supplied signal proof; manual signal strings are strictly UNVERIFIED.
+    let resolvedSignalStatus = 'UNVERIFIED';
+    if (signal_verification_status === 'AMBIGUOUS' || String(signal_state || '').toUpperCase() === 'AMBIGUOUS_TRANSITION') {
+        resolvedSignalStatus = 'AMBIGUOUS';
+    } else if (signal_proof && signal_proof.entry_hash && signal_proof.sig) {
+        const proofCheck = await verifySignalProofRemote(signal_proof);
+        resolvedSignalStatus = proofCheck.status;
+    } else if (String(signal_state || '').toUpperCase() === 'UNKNOWN') {
+        resolvedSignalStatus = 'UNKNOWN';
+    }
+    const signalConf = resolvedSignalStatus === 'VERIFIED' ? 1.0 : 0.0;
 
     const savedPlate = saveBase64Evidence(violationId, 'plate', plateImage);
     const savedFrame = saveBase64Evidence(violationId, 'frame', evidenceImage);
-    const resolvedCaptureTsMs = Number.isFinite(Number(capture_ts_ms)) ? Number(capture_ts_ms) : Date.now();
-    const resolvedSkewMs = Number.isFinite(Number(clock_skew_ms)) ? Number(clock_skew_ms) : 250;
     const bundle = buildEvidenceBundle({
         violation_id: violationId,
         numberplate: cleanPlate,
         violation_type: violationType,
         junction_id,
+        approach: normApproach || 'N',
         capture_ts_ms: resolvedCaptureTsMs,
+        frame_offset_ms: resolvedFrameOffsetMs,
         clock_skew_ms: resolvedSkewMs,
         signal_state,
+        signal_verification_status: resolvedSignalStatus,
+        detection_confidence: detConf,
+        ocr_confidence: ocrConf,
+        signal_confidence: signalConf,
         plate_hash: savedPlate.hash,
         frame_hash: savedFrame.hash,
         signal_proof,
     });
+    const bundleCheck = verifyEvidenceBundle(bundle.payload, bundle.bundleHash, bundle.bundleSig);
+    const evidenceIntegrityStatus = bundleCheck.ok && savedPlate.hash && savedFrame.hash
+        ? 'VERIFIED'
+        : (bundleCheck.ok ? 'INCOMPLETE' : 'INVALID');
+
+    const policy = evaluateAutoApprovalPolicy({
+        cleanPlate,
+        violationType,
+        junction_id,
+        approach: normApproach,
+        capture_ts_ms: resolvedCaptureTsMs,
+        detConf,
+        ocrConf,
+        signalState: signal_state,
+        signalVerificationStatus: resolvedSignalStatus,
+        plateHash: savedPlate.hash,
+        frameHash: savedFrame.hash,
+        bundleOk: bundleCheck.ok,
+    });
+    const isAuto = source === 'video' && policy.autoApproved;
+    const needsReview = !isAuto;
 
     const plate = new User({
         violation_id: violationId,
@@ -324,7 +492,14 @@ async function createChallanRecord({
         violationType,
         vehicle_class,
         junction_id,
+        approach: normApproach || 'N',
         signal_state,
+        signalVerificationStatus: resolvedSignalStatus,
+        detectionConfidence: detConf,
+        ocrConfidence: ocrConf,
+        signalConfidence: signalConf,
+        evidenceIntegrityStatus,
+        approvalReasons: isAuto ? ['all_checks_passed'] : policy.reasons,
         vehicle_tracking_id,
         camera_id: source === 'image' ? 'Image Upload' : 'Video Camera',
         timestamp,
@@ -337,6 +512,7 @@ async function createChallanRecord({
         evidenceImagePath: savedFrame.path,
         evidenceImageHash: savedFrame.hash,
         captureTsMs: resolvedCaptureTsMs,
+        frameOffsetMs: resolvedFrameOffsetMs,
         clockSkewMs: resolvedSkewMs,
         signalProof: signal_proof || null,
         evidenceBundleHash: bundle.bundleHash,
@@ -346,7 +522,7 @@ async function createChallanRecord({
         review_status: isAuto ? 'approved' : 'pending_review',
         payment_status: 'unpaid',
         penalty: {
-            reference: needsReview ? '' : penaltyRef,
+            reference: isAuto ? penaltyRef : '',
             fine_amount: fineAmount,
             payment_status: 'unpaid',
             auto_generated: isAuto,
@@ -356,7 +532,18 @@ async function createChallanRecord({
     await plate.save();
 
     if (needsReview) {
-        return { dbStatus: 'pending_review', smsStatus: 'skipped', msg: 'Verify crossing and signal timing', r: 1, violation_id: violationId };
+        const displayReasons = policy.reasons.length ? policy.reasons : ['manual_submission_requires_review'];
+        return {
+            dbStatus: 'pending_review',
+            smsStatus: 'skipped',
+            msg: `Pending human review (${displayReasons.join(', ')})`,
+            review_status: 'pending_review',
+            approval_reasons: displayReasons,
+            signal_verification_status: resolvedSignalStatus,
+            evidence_integrity_status: evidenceIntegrityStatus,
+            r: 1,
+            violation_id: violationId,
+        };
     }
     if (!client || !twilioFrom || !recipient) {
         return {
@@ -410,7 +597,7 @@ app.get('/challans', requireAdmin, async (req, res) => {
     }
 });
 
-app.post('/addNumberPlate', requireOperator, async (req, res) => {
+app.post('/addNumberPlate', writeLimiter, requireOperator, async (req, res) => {
     try {
         const result = await createChallanRecord({ ...req.body, source: ['video-manual', 'image'].includes(req.body.source) ? req.body.source : 'manual' });
         if (result.dbStatus === 'skipped') {
@@ -423,7 +610,7 @@ app.post('/addNumberPlate', requireOperator, async (req, res) => {
     }
 });
 
-app.post('/addBatchChallans', requireOperator, async (req, res) => {
+app.post('/addBatchChallans', writeLimiter, requireOperator, async (req, res) => {
     try {
         const items = Array.isArray(req.body?.plates) ? req.body.plates : [];
         if (!items.length) {
@@ -463,7 +650,7 @@ app.post('/addBatchChallans', requireOperator, async (req, res) => {
     }
 });
 
-app.post('/predict', requireOperator, upload.single('video'), async (req, res) => {
+app.post('/predict', uploadLimiter, requireOperator, upload.single('video'), async (req, res) => {
     const uploadedPath = req.file ? req.file.path : null;
     try {
         if (!req.file) {
@@ -474,8 +661,8 @@ app.post('/predict', requireOperator, upload.single('video'), async (req, res) =
         form.append('video', fs.createReadStream(uploadedPath), req.file.originalname);
         if (req.body?.signal_state) form.append('signal_state', String(req.body.signal_state));
         if (req.body?.junction_id) form.append('junction_id', String(req.body.junction_id));
-        for (const field of ['direction', 'stop_line_ratio']) {
-            if (req.body?.[field]) form.append(field, String(req.body[field]));
+        for (const field of ['direction', 'stop_line_ratio', 'video_start_ts_ms', 'clock_skew_ms', 'live_capture']) {
+            if (req.body?.[field] !== undefined && req.body?.[field] !== '') form.append(field, String(req.body[field]));
         }
         if (req.body?.approach) form.append('approach', String(req.body.approach));
 
@@ -498,14 +685,19 @@ app.post('/predict', requireOperator, upload.single('video'), async (req, res) =
                 violationType: v.violation_type || 'Without Helmet',
                 vehicle_class: v.vehicle_class || 'motorcycle',
                 junction_id: v.junction_id || data.junction_id || req.body?.junction_id || 'Junction 1',
+                approach: v.approach || data.approach || req.body?.approach || 'N',
                 signal_state: v.signal_state || data.signal_state || 'n/a',
                 signal_proof: v.signal_proof || data.signal_proof || null,
+                signal_verification_status: v.signal_verification_status || data.signal_verification_status || null,
                 capture_ts_ms: v.capture_ts_ms ?? data.capture_ts_ms ?? null,
+                frame_offset_ms: v.frame_offset_ms ?? null,
                 clock_skew_ms: v.clock_skew_ms ?? data.clock_skew_ms ?? 250,
                 vehicle_tracking_id: v.tracking_id || '',
                 timestamp: v.timestamp || '',
                 frame: v.frame ?? null,
                 confidence: v.confidence ?? null,
+                detection_confidence: v.detection_confidence ?? v.confidence ?? null,
+                ocr_confidence: v.ocr_confidence ?? v.confidence ?? null,
                 plateImage: v.plate_image || '',
                 evidenceImage: v.evidence_image || '',
                 videoId: data.video_id || '',
@@ -564,7 +756,7 @@ app.get('/video/:videoId', requireOperator, async (req, res) => {
 
 // ================= Admin Dashboard /api/* Endpoints =================
 
-app.post('/api/auth/login', async (req, res) => {
+app.post('/api/auth/login', loginLimiter, async (req, res) => {
     try {
         const { email, password } = req.body || {};
         if (String(email || '').trim().toLowerCase() !== ADMIN_EMAIL.toLowerCase() || !verifyAdminPassword(password)) {
@@ -840,6 +1032,38 @@ function imageEvidence(doc, kind) {
     return { relPath: doc[field + 'Path'], expectedHash: doc[field + 'Hash'], legacy: doc[field] };
 }
 
+app.post('/api/evidence/verify-bundle', requireAdmin, async (req, res) => {
+    try {
+        const { bundle, bundle_hash, bundle_sig, signal_proof } = req.body || {};
+        if (!bundle || typeof bundle !== 'object' || Array.isArray(bundle)) {
+            return res.status(400).json({ integrity_ok: false, reason: 'bundle object is required' });
+        }
+        const sigRes = verifyEvidenceBundle(bundle, bundle_hash, bundle_sig);
+        let signalChainOk = null;
+        const proofToCheck = signal_proof || (bundle.signal_entry_hash && bundle.signal_sig ? {
+            junction_id: bundle.junction_id,
+            seq: bundle.signal_seq,
+            phase_color: bundle.signal_phase_color,
+            entry_hash: bundle.signal_entry_hash,
+            sig: bundle.signal_sig,
+        } : null);
+        if (proofToCheck && signal_proof && signal_proof.ts_ms !== undefined) {
+            const check = await verifySignalProofRemote(signal_proof);
+            signalChainOk = check.valid;
+        }
+        const integrityOk = sigRes.ok && (signalChainOk !== false);
+        return res.status(integrityOk ? 200 : 409).json({
+            integrity_ok: integrityOk,
+            hash_ok: sigRes.hash_ok,
+            sig_ok: sigRes.sig_ok,
+            signal_chain_ok: signalChainOk,
+            reason: !sigRes.ok ? sigRes.reason : (signalChainOk === false ? 'Signal proof verification failed' : 'OK'),
+        });
+    } catch (error) {
+        return res.status(500).json({ integrity_ok: false, reason: error.message });
+    }
+});
+
 app.get('/api/evidence/:violationId/bundle/verify', requireAdmin, async (req, res) => {
     try {
         const doc = await findViolationDoc(req.params.violationId);
@@ -864,9 +1088,15 @@ app.get('/api/evidence/:violationId/bundle/verify', requireAdmin, async (req, re
             numberplate: doc.numberplate,
             violation_type: doc.violationType,
             junction_id: doc.junction_id,
+            approach: doc.approach || 'N',
             capture_ts_ms: doc.captureTsMs,
+            frame_offset_ms: doc.frameOffsetMs ?? null,
             clock_skew_ms: doc.clockSkewMs,
             signal_state: doc.signal_state,
+            signal_verification_status: doc.signalVerificationStatus || 'UNVERIFIED',
+            detection_confidence: doc.detectionConfidence ?? null,
+            ocr_confidence: doc.ocrConfidence ?? null,
+            signal_confidence: doc.signalConfidence ?? null,
             plate_hash: doc.plateImageHash,
             frame_hash: doc.evidenceImageHash,
             signal_proof: doc.signalProof,
@@ -882,17 +1112,9 @@ app.get('/api/evidence/:violationId/bundle/verify', requireAdmin, async (req, re
 
         let signalChainOk = null;
         if (doc.signalProof && doc.signalProof.entry_hash) {
-            try {
-                const gcUrl = process.env.GREEN_CORRIDOR_URL || 'http://127.0.0.1:5000';
-                const gcResp = await axios.post(`${gcUrl}/signal-audit/verify-entry`, doc.signalProof, {
-                    timeout: 1500,
-                    validateStatus: () => true,
-                });
-                signalChainOk = gcResp.status === 200 && Boolean(gcResp.data?.valid);
-                if (!signalChainOk) tamperedFields.push('signal_proof');
-            } catch (_) {
-                signalChainOk = null;
-            }
+            const check = await verifySignalProofRemote(doc.signalProof);
+            signalChainOk = check.status === 'UNKNOWN' ? null : check.valid;
+            if (signalChainOk === false) tamperedFields.push('signal_proof');
         }
 
         const integrityOk = plateOk && frameOk && (!doc.evidenceBundleHash || sigRes.ok) && (signalChainOk !== false);
@@ -904,6 +1126,7 @@ app.get('/api/evidence/:violationId/bundle/verify', requireAdmin, async (req, re
             frame_hash_ok: frameOk,
             bundle_sig_ok: doc.evidenceBundleHash ? sigRes.ok : null,
             signal_chain_ok: signalChainOk,
+            signal_verification_status: doc.signalVerificationStatus || 'UNVERIFIED',
             tampered_fields: tamperedFields,
             bundle_hash: doc.evidenceBundleHash || null,
             bundle: bundleCheck.payload,
@@ -922,9 +1145,15 @@ app.get('/api/evidence/:violationId/bundle', requireAdmin, async (req, res) => {
             numberplate: doc.numberplate,
             violation_type: doc.violationType,
             junction_id: doc.junction_id,
+            approach: doc.approach || 'N',
             capture_ts_ms: doc.captureTsMs,
+            frame_offset_ms: doc.frameOffsetMs ?? null,
             clock_skew_ms: doc.clockSkewMs,
             signal_state: doc.signal_state,
+            signal_verification_status: doc.signalVerificationStatus || 'UNVERIFIED',
+            detection_confidence: doc.detectionConfidence ?? null,
+            ocr_confidence: doc.ocrConfidence ?? null,
+            signal_confidence: doc.signalConfidence ?? null,
             plate_hash: doc.plateImageHash,
             frame_hash: doc.evidenceImageHash,
             signal_proof: doc.signalProof,
@@ -935,6 +1164,7 @@ app.get('/api/evidence/:violationId/bundle', requireAdmin, async (req, res) => {
             bundle_hash: doc.evidenceBundleHash || bundleCheck.bundleHash,
             bundle_sig: doc.evidenceBundleSig || null,
             signal_proof: doc.signalProof || null,
+            signal_verification_status: doc.signalVerificationStatus || 'UNVERIFIED',
             has_persisted_bundle: Boolean(doc.evidenceBundleHash && doc.evidenceBundleSig),
         });
     } catch (error) {

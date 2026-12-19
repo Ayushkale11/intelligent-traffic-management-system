@@ -478,6 +478,8 @@ def process_video_file(
     stop_line_ratio=0.85,
     signal_provider=None,
     direction="down",
+    approach="N",
+    video_start_ts_ms=None,
 ):
     """Process an input video file, detect helmet & red-light violations + plates, and write H.264 MP4."""
     models = get_models()
@@ -509,6 +511,14 @@ def process_video_file(
     normalized_signal = str(signal_state or "GREEN").strip().upper()
     if normalized_signal not in ("RED", "GREEN", "YELLOW"):
         normalized_signal = "UNKNOWN"
+    current_snapshot = {
+        "signal_state": normalized_signal,
+        "signal_proof": None,
+        "signal_verified": False,
+        "signal_verification_status": "UNVERIFIED" if normalized_signal in ("RED", "GREEN", "YELLOW") else "UNKNOWN",
+        "capture_ts_ms": None,
+        "reason": "manual_override_unverified" if normalized_signal in ("RED", "GREEN", "YELLOW") else "no_signal_proof",
+    }
     stop_line_y = int(out_h * float(stop_line_ratio))
 
     raw_output_path = output_path + ".raw.mp4"
@@ -543,8 +553,40 @@ def process_video_file(
             )
 
             if frame_idx % frame_stride == 0:
+                frame_offset_ms = int(round((frame_idx / fps) * 1000.0))
+                pos_msec = cap.get(cv2.CAP_PROP_POS_MSEC)
+                if pos_msec and pos_msec > 0 and abs(pos_msec - frame_offset_ms) < 5000:
+                    frame_offset_ms = int(round(pos_msec))
+                frame_capture_ts_ms = (
+                    int(video_start_ts_ms) + frame_offset_ms
+                    if video_start_ts_ms is not None
+                    else None
+                )
                 if signal_provider:
-                    current = signal_provider()
+                    try:
+                        provided = signal_provider(frame_capture_ts_ms)
+                    except TypeError:
+                        provided = signal_provider()
+                    if isinstance(provided, dict):
+                        current_snapshot = {
+                            "signal_state": str(provided.get("signal_state", "UNKNOWN")).upper(),
+                            "signal_proof": provided.get("signal_proof"),
+                            "signal_verified": bool(provided.get("signal_verified", False)),
+                            "signal_verification_status": str(provided.get("signal_verification_status", "UNKNOWN")).upper(),
+                            "capture_ts_ms": provided.get("capture_ts_ms", frame_capture_ts_ms),
+                            "reason": str(provided.get("reason", "")),
+                        }
+                    else:
+                        s_val = str(provided or "UNKNOWN").upper()
+                        current_snapshot = {
+                            "signal_state": s_val,
+                            "signal_proof": None,
+                            "signal_verified": False,
+                            "signal_verification_status": "UNVERIFIED" if s_val in ("RED", "GREEN", "YELLOW") else "UNKNOWN",
+                            "capture_ts_ms": frame_capture_ts_ms,
+                            "reason": "callback_string_only",
+                        }
+                    current = current_snapshot["signal_state"]
                     if current != normalized_signal:
                         prev_vehicle_y.clear()
                     normalized_signal = current
@@ -576,11 +618,19 @@ def process_video_file(
                                 "violation_type": "Without Helmet",
                                 "vehicle_class": "motorcycle",
                                 "signal_state": normalized_signal,
+                                "signal_proof": current_snapshot.get("signal_proof"),
+                                "signal_verified": bool(current_snapshot.get("signal_verified", False)),
+                                "signal_verification_status": current_snapshot.get("signal_verification_status", "UNKNOWN"),
+                                "capture_ts_ms": current_snapshot.get("capture_ts_ms", frame_capture_ts_ms),
+                                "frame_offset_ms": frame_offset_ms,
                                 "junction_id": str(junction_id),
+                                "approach": str(approach).upper(),
                                 "plate_text": plate_text,
                                 "frame": frame_idx,
                                 "timestamp": timestamp,
                                 "confidence": round(mv["plate_conf"], 2),
+                                "detection_confidence": round(mv["plate_conf"], 2),
+                                "ocr_confidence": round(mv["plate_conf"], 2) if plate_text else 0.0,
                                 "plate_image": plate_b64,
                                 "evidence_image": frame_evidence_b64,
                             })
@@ -630,12 +680,20 @@ def process_video_file(
                                     "violation_type": "Red Light Violation",
                                     "vehicle_class": vname,
                                     "signal_state": "RED",
+                                    "signal_proof": current_snapshot.get("signal_proof"),
+                                    "signal_verified": bool(current_snapshot.get("signal_verified", False)),
+                                    "signal_verification_status": current_snapshot.get("signal_verification_status", "UNKNOWN"),
+                                    "capture_ts_ms": current_snapshot.get("capture_ts_ms", frame_capture_ts_ms),
+                                    "frame_offset_ms": frame_offset_ms,
                                     "junction_id": str(junction_id),
+                                    "approach": str(approach).upper(),
                                     "tracking_id": str(tid),
                                     "plate_text": plate_text,
                                     "frame": frame_idx,
                                     "timestamp": timestamp,
                                     "confidence": round(p_conf, 2),
+                                    "detection_confidence": round(float(conf_val), 2),
+                                    "ocr_confidence": round(p_conf, 2) if plate_text else 0.0,
                                     "plate_image": plate_b64,
                                     "evidence_image": frame_evidence_b64,
                                 })

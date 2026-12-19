@@ -28,15 +28,26 @@ DEFAULT_NORMALIZED_ROIS = {
 
 
 def build_rois(width, height, normalized_rois=None):
-    """Scale normalized [0..1] polygons to pixel coordinates for (width, height)."""
-    spec = normalized_rois or DEFAULT_NORMALIZED_ROIS
+    """Validate and scale normalized [0..1] polygons to pixel coordinates for (width, height)."""
+    if width <= 0 or height <= 0:
+        raise ValueError("Frame dimensions must be positive")
+    spec = normalized_rois if normalized_rois is not None else DEFAULT_NORMALIZED_ROIS
+    if not isinstance(spec, dict):
+        raise ValueError("ROI configuration must be a dict keyed by N/S/E/W")
     rois = {}
     for approach in APPROACHES:
         pts = spec.get(approach, DEFAULT_NORMALIZED_ROIS[approach])
-        rois[approach] = np.array(
-            [[int(x * width), int(y * height)] for x, y in pts],
-            dtype=np.int32,
-        )
+        if not isinstance(pts, (list, tuple)) or len(pts) < 3:
+            raise ValueError(f"ROI polygon for {approach} must contain at least 3 points")
+        scaled = []
+        for pt in pts:
+            if not isinstance(pt, (list, tuple)) or len(pt) != 2:
+                raise ValueError(f"Invalid ROI point for {approach}: {pt!r}")
+            x, y = float(pt[0]), float(pt[1])
+            if not (np.isfinite(x) and np.isfinite(y) and 0.0 <= x <= 1.0 and 0.0 <= y <= 1.0):
+                raise ValueError(f"ROI point for {approach} out of normalized [0, 1] bounds: {(x, y)}")
+            scaled.append([int(x * width), int(y * height)])
+        rois[approach] = np.array(scaled, dtype=np.int32)
     return rois
 
 
@@ -162,11 +173,17 @@ def analyze_video_demand(
             frames_read += 1
             payload = {
                 "junction_id": junction_id,
+                # Backward-compatible field names plus explicit uncalibrated units:
                 "queues": occupancy,
                 "waits": waits,
                 "latest_queues": occupancy,
                 "peak_queues": peak_queues.copy(),
                 "entries": {a: len(counted_ids[a]) for a in APPROACHES},
+                "vehicle_count_last_frame": last_total_vehicles,
+                "roi_occupancy_vehicles": occupancy,
+                "roi_entries_cumulative": {a: len(counted_ids[a]) for a in APPROACHES},
+                "demand_calibrated": False,
+                "queue_unit": "vehicles_in_uncalibrated_roi",
                 "frames_analyzed": frames_analyzed,
                 "total_detections_last_frame": last_total_vehicles,
                 "source": "live camera" if live else (source_name or os.path.basename(video_path)),

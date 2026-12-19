@@ -1,4 +1,5 @@
 import os
+import re
 import json
 import hmac
 import hashlib
@@ -166,10 +167,55 @@ CAMERA_DEMAND_STORE = {}
 LATEST_JUNCTION_SIGNALS = {}
 
 # Tamper-evident HMAC-SHA256 hash-chained signal-phase audit log per junction
-SIGNAL_AUDIT_SECRET = (os.environ.get("SIGNAL_AUDIT_SECRET") or "").encode("utf-8") or DISPATCH_SECRET
+_HEX64_RE = re.compile(r"^[0-9a-fA-F]{64}$")
+_RAW_SIGNAL_AUDIT_SECRET = os.environ.get("SIGNAL_AUDIT_SECRET", "")
+if _RAW_SIGNAL_AUDIT_SECRET:
+    if not _HEX64_RE.fullmatch(_RAW_SIGNAL_AUDIT_SECRET):
+        raise RuntimeError(
+            "SIGNAL_AUDIT_SECRET must be exactly 64 hexadecimal characters (32 random bytes)."
+        )
+    SIGNAL_AUDIT_SECRET = bytes.fromhex(_RAW_SIGNAL_AUDIT_SECRET)
+elif os.environ.get("FLASK_ENV") == "production":
+    raise RuntimeError(
+        "SIGNAL_AUDIT_SECRET (64 hexadecimal characters) is required in production."
+    )
+else:
+    print("[app] WARNING: Using dev fallback SIGNAL_AUDIT_SECRET. Set a persistent 64-hex SIGNAL_AUDIT_SECRET for production.", file=sys.stderr)
+    SIGNAL_AUDIT_SECRET = DISPATCH_SECRET
+del _RAW_SIGNAL_AUDIT_SECRET
 SIGNAL_AUDIT_MAX_ENTRIES = max(50, int(os.environ.get("SIGNAL_AUDIT_MAX_ENTRIES", "5000")))
+SIGNAL_AUDIT_DB_PATH = os.environ.get("SIGNAL_AUDIT_DB_PATH") or os.path.join(BASE_DIR, "data", "signal_audit.db")
 GENESIS_HASH = "0" * 64
 SIGNAL_AUDIT_LOGS = {}
+
+from signal_audit_store import SQLiteSignalAuditStore  # noqa: E402
+
+SIGNAL_AUDIT_STORE = SQLiteSignalAuditStore(SIGNAL_AUDIT_DB_PATH, max_entries=SIGNAL_AUDIT_MAX_ENTRIES)
+
+
+def _restore_signal_audit_logs():
+    global SIGNAL_AUDIT_LOGS
+    chains, err = SIGNAL_AUDIT_STORE.load_all()
+    if err:
+        print(f"[app] ERROR: Persistent signal audit store failed integrity check: {err}", file=sys.stderr)
+        SIGNAL_AUDIT_LOGS = {}
+        return
+    SIGNAL_AUDIT_LOGS = chains or {}
+
+
+_restore_signal_audit_logs()
+
+
+def _reinit_signal_audit_store(db_path, max_entries=None):
+    """Switch active persistent audit store (used by isolated tests and restarts)."""
+    global SIGNAL_AUDIT_DB_PATH, SIGNAL_AUDIT_STORE
+    SIGNAL_AUDIT_DB_PATH = db_path
+    SIGNAL_AUDIT_STORE = SQLiteSignalAuditStore(
+        db_path,
+        max_entries=SIGNAL_AUDIT_MAX_ENTRIES if max_entries is None else max_entries,
+    )
+    _restore_signal_audit_logs()
+    return SIGNAL_AUDIT_STORE
 
 
 def _canonical_audit_bytes(payload):
@@ -204,36 +250,58 @@ def append_signal_audit(
     audit_store=None,
 ):
     """Append a hash-chained, HMAC-signed entry when a junction's displayed phase changes."""
-    store = SIGNAL_AUDIT_LOGS if audit_store is None else audit_store
     j_key = str(junction_id)
     now_ms = int(time.time() * 1000) if ts_ms is None else int(ts_ms)
     green_sorted = sorted(str(a) for a in (green_approaches or []))
     yellow_sorted = sorted(str(a) for a in (yellow_approaches or []))
     state_sig = (str(phase_color), tuple(green_sorted), tuple(yellow_sorted), str(mode), bool(mmu_ok))
 
-    chain = store.get(j_key)
+    def _build_entry(seq, prev_hash, last_ts_ms=None):
+        # Sample wall-clock time INSIDE the atomic write lock so concurrent
+        # appends always produce strictly non-decreasing timestamps.
+        if ts_ms is None:
+            entry_ts_ms = int(time.time() * 1000)
+            if last_ts_ms is not None and entry_ts_ms < int(last_ts_ms):
+                entry_ts_ms = int(last_ts_ms)
+        else:
+            entry_ts_ms = int(ts_ms)
+        payload = {
+            "junction_id": j_key,
+            "seq": seq,
+            "ts_ms": entry_ts_ms,
+            "phase_color": str(phase_color),
+            "green_approaches": green_sorted,
+            "yellow_approaches": yellow_sorted,
+            "mode": str(mode),
+            "mmu_ok": bool(mmu_ok),
+            "prev_hash": prev_hash,
+        }
+        entry_hash = hashlib.sha256(_canonical_audit_bytes(payload)).hexdigest()
+        return {**payload, "entry_hash": entry_hash, "sig": _sign_audit_hash(entry_hash)}
+
+    # Live server path: persist atomically to append-only SQLite store.
+    if audit_store is None:
+        entry = SIGNAL_AUDIT_STORE.append_atomic(
+            j_key, state_sig, _build_entry, max_entries=SIGNAL_AUDIT_MAX_ENTRIES
+        )
+        chain, err = SIGNAL_AUDIT_STORE.load_junction(j_key)
+        if not err and chain is not None:
+            SIGNAL_AUDIT_LOGS[j_key] = chain
+        return entry
+
+    # Explicit dict path (pure in-memory unit tests / benchmarks).
+    chain = audit_store.get(j_key)
     if chain is None:
-        chain = {"anchor_hash": GENESIS_HASH, "next_seq": 0, "entries": [], "last_state_sig": None}
-        store[j_key] = chain
+        chain = {"anchor_hash": GENESIS_HASH, "anchor_seq": 0, "next_seq": 0, "entries": [], "last_state_sig": None}
+        audit_store[j_key] = chain
 
     if chain["entries"] and chain["last_state_sig"] == state_sig:
         return chain["entries"][-1]
 
     prev_hash = chain["entries"][-1]["entry_hash"] if chain["entries"] else chain["anchor_hash"]
+    last_ts = int(chain["entries"][-1]["ts_ms"]) if chain["entries"] else None
     seq = chain["next_seq"]
-    payload = {
-        "junction_id": j_key,
-        "seq": seq,
-        "ts_ms": now_ms,
-        "phase_color": str(phase_color),
-        "green_approaches": green_sorted,
-        "yellow_approaches": yellow_sorted,
-        "mode": str(mode),
-        "mmu_ok": bool(mmu_ok),
-        "prev_hash": prev_hash,
-    }
-    entry_hash = hashlib.sha256(_canonical_audit_bytes(payload)).hexdigest()
-    entry = {**payload, "entry_hash": entry_hash, "sig": _sign_audit_hash(entry_hash)}
+    entry = _build_entry(seq, prev_hash, last_ts)
 
     chain["entries"].append(entry)
     chain["next_seq"] = seq + 1
@@ -241,20 +309,32 @@ def append_signal_audit(
     if len(chain["entries"]) > SIGNAL_AUDIT_MAX_ENTRIES:
         dropped = chain["entries"].pop(0)
         chain["anchor_hash"] = dropped["entry_hash"]
+        chain["anchor_seq"] = int(dropped["seq"]) + 1
     return entry
 
 
-def verify_signal_entry(entry):
-    """Verify hash and HMAC-SHA256 signature of a single audit entry."""
+def verify_signal_entry(entry, expected_junction_id=None):
+    """Verify schema, junction binding, hash, and HMAC-SHA256 signature of a single audit entry."""
     if not isinstance(entry, dict):
         return False, "Entry must be an object"
     required = ("junction_id", "seq", "ts_ms", "phase_color", "green_approaches", "yellow_approaches", "mode", "mmu_ok", "prev_hash", "entry_hash", "sig")
     if any(k not in entry for k in required):
         return False, "Missing required audit entry field"
+    if not isinstance(entry["green_approaches"], list) or not isinstance(entry["yellow_approaches"], list):
+        return False, "Approach lists must be arrays"
+    try:
+        seq = int(entry["seq"])
+        ts_ms = int(entry["ts_ms"])
+    except (TypeError, ValueError):
+        return False, "Invalid seq or ts_ms"
+    if seq < 0 or ts_ms < 0:
+        return False, "Negative seq or ts_ms"
+    if expected_junction_id is not None and str(entry["junction_id"]) != str(expected_junction_id):
+        return False, "Junction ID mismatch"
     payload = {
         "junction_id": str(entry["junction_id"]),
-        "seq": int(entry["seq"]),
-        "ts_ms": int(entry["ts_ms"]),
+        "seq": seq,
+        "ts_ms": ts_ms,
         "phase_color": str(entry["phase_color"]),
         "green_approaches": sorted(str(a) for a in entry["green_approaches"]),
         "yellow_approaches": sorted(str(a) for a in entry["yellow_approaches"]),
@@ -271,66 +351,174 @@ def verify_signal_entry(entry):
     return True, "OK"
 
 
-def verify_signal_chain(junction_id, audit_store=None):
-    """Walk a junction's audit log verifying prev_hash linkage, hashes, and HMAC signatures."""
-    store = SIGNAL_AUDIT_LOGS if audit_store is None else audit_store
+def _get_chain_for_read(junction_id, audit_store=None):
+    """Fetch chain from explicit dict (tests) or directly from persistent SQLite (live)."""
     j_key = str(junction_id)
-    chain = store.get(j_key)
+    if audit_store is not None:
+        return audit_store.get(j_key), None
+    if SIGNAL_AUDIT_STORE.corrupt:
+        return None, SIGNAL_AUDIT_STORE.corrupt_reason
+    # If an in-memory entry was mutated (e.g., tampering tests), detect it directly too.
+    persisted, err = SIGNAL_AUDIT_STORE.load_junction(j_key)
+    if err:
+        return None, err
+    mem = SIGNAL_AUDIT_LOGS.get(j_key)
+    if (
+        mem is not None
+        and persisted is not None
+        and len(mem.get("entries", [])) == len(persisted.get("entries", []))
+        and mem.get("entries") != persisted.get("entries")
+    ):
+        return mem, None
+    if persisted is not None:
+        SIGNAL_AUDIT_LOGS[j_key] = persisted
+        return persisted, None
+    return mem, None
+
+
+def verify_signal_chain(junction_id, audit_store=None):
+    """Walk a junction's audit log verifying storage integrity, seq continuity, timestamp monotonicity, prev_hash, hashes, and HMACs."""
+    j_key = str(junction_id)
+    chain, storage_err = _get_chain_for_read(j_key, audit_store=audit_store)
+    if storage_err:
+        return {
+            "junction_id": j_key,
+            "chain_valid": False,
+            "entry_count": 0,
+            "anchor_seq": 0,
+            "head_hash": None,
+            "broken_seq": None,
+            "reason": f"storage_corrupted: {storage_err}",
+        }
     if not chain or not chain["entries"]:
-        return {"junction_id": j_key, "chain_valid": True, "entry_count": 0, "head_hash": GENESIS_HASH, "broken_seq": None, "reason": "empty"}
+        return {"junction_id": j_key, "chain_valid": True, "entry_count": 0, "anchor_seq": int(chain.get("anchor_seq", 0)) if chain else 0, "head_hash": GENESIS_HASH, "broken_seq": None, "reason": "empty"}
 
     expected_prev = chain["anchor_hash"]
+    expected_seq = int(chain.get("anchor_seq", 0))
+    prev_ts_ms = None
+    seen_seqs = set()
     for entry in chain["entries"]:
+        seq = entry.get("seq")
+        if not isinstance(seq, int) or isinstance(seq, bool):
+            return {"junction_id": j_key, "chain_valid": False, "entry_count": len(chain["entries"]),
+                    "head_hash": chain["entries"][-1].get("entry_hash"), "broken_seq": seq, "reason": "invalid sequence type"}
+        if seq in seen_seqs:
+            return {"junction_id": j_key, "chain_valid": False, "entry_count": len(chain["entries"]),
+                    "head_hash": chain["entries"][-1].get("entry_hash"), "broken_seq": seq, "reason": "duplicate sequence number"}
+        if seq != expected_seq:
+            return {"junction_id": j_key, "chain_valid": False, "entry_count": len(chain["entries"]),
+                    "head_hash": chain["entries"][-1].get("entry_hash"), "broken_seq": seq, "reason": "sequence discontinuity"}
         if entry.get("prev_hash") != expected_prev:
             return {
                 "junction_id": j_key,
                 "chain_valid": False,
                 "entry_count": len(chain["entries"]),
                 "head_hash": chain["entries"][-1]["entry_hash"],
-                "broken_seq": entry.get("seq"),
+                "broken_seq": seq,
                 "reason": "prev_hash linkage mismatch",
             }
-        ok, reason = verify_signal_entry(entry)
+        ok, reason = verify_signal_entry(entry, expected_junction_id=j_key)
         if not ok:
             return {
                 "junction_id": j_key,
                 "chain_valid": False,
                 "entry_count": len(chain["entries"]),
                 "head_hash": chain["entries"][-1]["entry_hash"],
-                "broken_seq": entry.get("seq"),
+                "broken_seq": seq,
                 "reason": reason,
             }
+        if prev_ts_ms is not None and int(entry["ts_ms"]) < prev_ts_ms:
+            return {
+                "junction_id": j_key,
+                "chain_valid": False,
+                "entry_count": len(chain["entries"]),
+                "head_hash": chain["entries"][-1]["entry_hash"],
+                "broken_seq": seq,
+                "reason": "timestamp regression",
+            }
+        seen_seqs.add(seq)
+        expected_seq += 1
+        prev_ts_ms = int(entry["ts_ms"])
         expected_prev = entry["entry_hash"]
 
     return {
         "junction_id": j_key,
         "chain_valid": True,
         "entry_count": len(chain["entries"]),
+        "anchor_seq": int(chain.get("anchor_seq", 0)),
         "head_hash": chain["entries"][-1]["entry_hash"],
         "broken_seq": None,
         "reason": "OK",
     }
 
 
-def lookup_signal_at_time(junction_id, at_ts_ms, approach="N", skew_ms=250, audit_store=None):
-    """Resolve the signed signal entry active at `at_ts_ms`, flagging ±skew_ms boundary ambiguity."""
-    store = SIGNAL_AUDIT_LOGS if audit_store is None else audit_store
+def lookup_signal_at_time(junction_id, at_ts_ms, approach="N", skew_ms=250, max_stale_ms=None, audit_store=None):
+    """Resolve the signed signal entry active at `at_ts_ms`, failing closed on missing, stale, tampered, or ambiguous history."""
     j_key = str(junction_id)
-    chain = store.get(j_key)
-    if not chain or not chain["entries"]:
-        return None
     target_ms = int(at_ts_ms)
     skew = max(0, int(skew_ms))
-    entries = chain["entries"]
+    chain, storage_err = _get_chain_for_read(j_key, audit_store=audit_store)
+    if storage_err:
+        return {
+            "junction_id": j_key,
+            "approach": approach,
+            "at_ts_ms": target_ms,
+            "skew_ms": skew,
+            "raw_signal_state": "UNKNOWN",
+            "signal_state": "UNKNOWN",
+            "verification_status": "INVALID",
+            "reason": f"storage_corrupted: {storage_err}",
+            "ambiguous_transition": False,
+            "proof": None,
+        }
+    if not chain or not chain["entries"]:
+        return None
 
-    # The first retained entry is not necessarily the beginning of history:
-    # append_signal_audit prunes old entries and keeps only an anchor hash.
-    # Without the predecessor payload/timestamp, we cannot prove the state for
-    # captures earlier than the first retained entry. Fail closed instead of
-    # incorrectly assigning that first retained state to an older capture.
+    # Never trust a corrupted, truncated, duplicated, or reordered chain for historical enforcement.
+    chain_check = verify_signal_chain(j_key, audit_store=audit_store)
+    if not chain_check["chain_valid"]:
+        return {
+            "junction_id": j_key,
+            "approach": approach,
+            "at_ts_ms": target_ms,
+            "skew_ms": skew,
+            "raw_signal_state": "UNKNOWN",
+            "signal_state": "UNKNOWN",
+            "verification_status": "INVALID",
+            "reason": f"chain_invalid: {chain_check['reason']}",
+            "ambiguous_transition": False,
+            "proof": None,
+        }
+
+    entries = chain["entries"]
     first_entry = entries[0]
     if target_ms < int(first_entry["ts_ms"]):
-        return None
+        return {
+            "junction_id": j_key,
+            "approach": approach,
+            "at_ts_ms": target_ms,
+            "skew_ms": skew,
+            "raw_signal_state": "UNKNOWN",
+            "signal_state": "UNKNOWN",
+            "verification_status": "UNKNOWN",
+            "reason": "before_retained_history",
+            "ambiguous_transition": False,
+            "proof": None,
+        }
+
+    if max_stale_ms is not None and target_ms > int(entries[-1]["ts_ms"]) + max(0, int(max_stale_ms)):
+        return {
+            "junction_id": j_key,
+            "approach": approach,
+            "at_ts_ms": target_ms,
+            "skew_ms": skew,
+            "raw_signal_state": "UNKNOWN",
+            "signal_state": "UNKNOWN",
+            "verification_status": "UNKNOWN",
+            "reason": "after_retained_history_stale",
+            "ambiguous_transition": False,
+            "proof": None,
+        }
 
     active_entry = None
     for entry in entries:
@@ -341,9 +529,8 @@ def lookup_signal_at_time(junction_id, at_ts_ms, approach="N", skew_ms=250, audi
     if active_entry is None:
         return None
 
-    # Check if any phase transition occurred within ±skew_ms of capture timestamp.
-    # If transition entry e_i occurred inside [target-skew, target+skew], then the
-    # true capture time may fall on either side of e_i (predecessor e_{i-1} or e_i).
+    # If transition entry e_i occurred inside [target-skew, target+skew], true capture
+    # time could fall on either side of e_i (predecessor e_{i-1} or e_i).
     colors_in_window = {_signal_color_for_approach(active_entry, approach)}
     for idx, entry in enumerate(entries):
         if abs(entry["ts_ms"] - target_ms) <= skew:
@@ -359,6 +546,8 @@ def lookup_signal_at_time(junction_id, at_ts_ms, approach="N", skew_ms=250, audi
         "skew_ms": skew,
         "raw_signal_state": raw_color,
         "signal_state": "AMBIGUOUS_TRANSITION" if ambiguous else raw_color,
+        "verification_status": "AMBIGUOUS" if ambiguous else "VERIFIED",
+        "reason": "transition_within_clock_skew" if ambiguous else "OK",
         "ambiguous_transition": ambiguous,
         "proof": active_entry,
     }
@@ -2147,19 +2336,23 @@ def signal_state(junction_id=None):
     if at_ts_ms is not None:
         try:
             skew_ms = int(request.args.get("skew_ms", 250))
-            resolved = lookup_signal_at_time(normalized_id, int(at_ts_ms), approach=approach, skew_ms=skew_ms)
+            max_stale_raw = request.args.get("max_stale_ms")
+            max_stale_ms = int(max_stale_raw) if max_stale_raw is not None else None
+            resolved = lookup_signal_at_time(normalized_id, int(at_ts_ms), approach=approach, skew_ms=skew_ms, max_stale_ms=max_stale_ms)
         except ValueError:
-            return jsonify(error="at_ts_ms and skew_ms must be integers"), 400
+            return jsonify(error="at_ts_ms, skew_ms and max_stale_ms must be integers"), 400
         if not resolved:
             return jsonify(junction_id=junction_id, approach=approach, signal_state="UNKNOWN",
+                           verification_status="UNKNOWN", reason="no_history",
                            mode="UNTRACKED", green_approaches=[], signal_proof=None)
+        proof = resolved["proof"]
         return jsonify({
             **resolved,
-            "mode": resolved["proof"]["mode"],
-            "phase_color": resolved["proof"]["phase_color"],
-            "green_approaches": resolved["proof"]["green_approaches"],
-            "yellow_approaches": resolved["proof"]["yellow_approaches"],
-            "signal_proof": resolved["proof"],
+            "mode": proof["mode"] if proof else "UNVERIFIED",
+            "phase_color": proof["phase_color"] if proof else "UNKNOWN",
+            "green_approaches": proof["green_approaches"] if proof else [],
+            "yellow_approaches": proof["yellow_approaches"] if proof else [],
+            "signal_proof": proof,
         })
 
     state = LATEST_JUNCTION_SIGNALS.get(normalized_id)
@@ -2236,9 +2429,22 @@ def signal_audit_verify_entry_endpoint():
     return jsonify({"valid": ok, "reason": reason, "entry_hash": entry.get("entry_hash")}), (200 if ok else 409)
 
 
+_DRIVER_LOGIN_ATTEMPTS = {}
+_DRIVER_LOGIN_LOCK = threading.Lock()
+
+
 @app.route("/auth/driver-login", methods=["POST"])
 def driver_login():
-    """Authenticate an emergency vehicle driver and issue a signed dispatch token."""
+    """Authenticate an emergency vehicle driver and issue a signed dispatch token (rate limited)."""
+    client_ip = request.remote_addr or "unknown"
+    now = time.time()
+    with _DRIVER_LOGIN_LOCK:
+        hits = [t for t in _DRIVER_LOGIN_ATTEMPTS.get(client_ip, []) if now - t < 60.0]
+        if len(hits) >= 20:
+            _DRIVER_LOGIN_ATTEMPTS[client_ip] = hits
+            return jsonify(error="Too many login attempts; retry shortly"), 429
+        hits.append(now)
+        _DRIVER_LOGIN_ATTEMPTS[client_ip] = hits
     data = request.json or {}
     driver_id = str(data.get("driver_id", "")).strip()
     password = str(data.get("password", ""))

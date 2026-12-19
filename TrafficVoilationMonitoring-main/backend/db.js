@@ -60,9 +60,41 @@ let UserSchema = new mongoose.Schema({
         type: String,
         default: 'Junction 1'
     },
+    approach: {
+        type: String,
+        default: 'N'
+    },
     signal_state: {
         type: String,
         default: 'n/a'
+    },
+    signalVerificationStatus: {
+        type: String,
+        default: 'UNVERIFIED'
+    },
+    detectionConfidence: {
+        type: Number,
+        default: null
+    },
+    ocrConfidence: {
+        type: Number,
+        default: null
+    },
+    signalConfidence: {
+        type: Number,
+        default: null
+    },
+    evidenceIntegrityStatus: {
+        type: String,
+        default: 'INCOMPLETE'
+    },
+    approvalReasons: {
+        type: [String],
+        default: []
+    },
+    frameOffsetMs: {
+        type: Number,
+        default: null
     },
     vehicle_tracking_id: {
         type: String,

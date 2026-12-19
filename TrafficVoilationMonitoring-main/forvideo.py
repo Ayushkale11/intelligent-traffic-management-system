@@ -39,48 +39,97 @@ def _get_demand_model():
 get_models()
 
 
-def _resolve_signal_snapshot(requested_state, junction_id, approach="N", at_ts_ms=None, skew_ms=250):
-    """Fetch capture-time signal state + signed audit proof from Green Corridor."""
+def _resolve_signal_snapshot(requested_state, junction_id, approach="N", at_ts_ms=None, skew_ms=250, allow_live_wall_clock=False):
+    """
+    Resolve capture-time signal state from Green Corridor's signed historical audit chain.
+    - Explicit manual values (RED/GREEN/YELLOW/ALL_RED) are ALWAYS marked UNVERIFIED.
+    - Recorded clips without `at_ts_ms` NEVER substitute a live playback signal (fail closed: UNKNOWN).
+    """
     val = str(requested_state or "AUTO").strip().upper()
-    if val == "ALL_RED":
-        return {"signal_state": "RED", "signal_proof": None, "capture_ts_ms": at_ts_ms or int(time.time() * 1000), "clock_skew_ms": skew_ms}
-    if val in ("RED", "GREEN", "YELLOW"):
-        return {"signal_state": val, "signal_proof": None, "capture_ts_ms": at_ts_ms or int(time.time() * 1000), "clock_skew_ms": skew_ms}
-    capture_ms = int(at_ts_ms if at_ts_ms is not None else time.time() * 1000)
+    if val in ("RED", "GREEN", "YELLOW", "ALL_RED"):
+        return {
+            "signal_state": "RED" if val == "ALL_RED" else val,
+            "raw_signal_state": val,
+            "signal_proof": None,
+            "signal_verified": False,
+            "signal_verification_status": "UNVERIFIED",
+            "reason": "manual_override_unverified",
+            "capture_ts_ms": int(at_ts_ms) if at_ts_ms is not None else None,
+            "clock_skew_ms": int(skew_ms),
+            "ambiguous_transition": False,
+        }
+
+    if at_ts_ms is None:
+        if not allow_live_wall_clock:
+            return {
+                "signal_state": "UNKNOWN",
+                "raw_signal_state": "UNKNOWN",
+                "signal_proof": None,
+                "signal_verified": False,
+                "signal_verification_status": "UNKNOWN",
+                "reason": "missing_capture_timestamp",
+                "capture_ts_ms": None,
+                "clock_skew_ms": int(skew_ms),
+                "ambiguous_transition": False,
+            }
+        capture_ms = int(time.time() * 1000)
+    else:
+        capture_ms = int(at_ts_ms)
+
     try:
-        params = {"approach": approach, "skew_ms": int(skew_ms)}
-        if at_ts_ms is not None:
-            params["at_ts_ms"] = capture_ms
+        params = {
+            "approach": approach,
+            "at_ts_ms": capture_ms,
+            "skew_ms": int(skew_ms),
+            "max_stale_ms": 60000,
+        }
         resp = requests.get(
             f"{GREEN_CORRIDOR_URL}/signal-state/{junction_id}",
             params=params,
-            timeout=0.6,
+            timeout=0.8,
         )
         if resp.status_code == 200:
             payload = resp.json()
             state = str(payload.get("signal_state", "UNKNOWN")).upper()
+            v_status = str(payload.get("verification_status", "UNKNOWN")).upper()
+            proof = payload.get("signal_proof")
+            ambiguous = bool(payload.get("ambiguous_transition", False))
             if state == "ALL_RED":
                 norm = "RED"
             elif state in ("RED", "GREEN", "YELLOW"):
                 norm = state
             else:
                 norm = "UNKNOWN"
+            verified = (v_status == "VERIFIED") and bool(proof) and not ambiguous and norm in ("RED", "GREEN", "YELLOW")
             return {
                 "signal_state": norm,
                 "raw_signal_state": state,
-                "ambiguous_transition": bool(payload.get("ambiguous_transition", False)),
-                "signal_proof": payload.get("signal_proof"),
+                "ambiguous_transition": ambiguous,
+                "signal_proof": proof if verified or ambiguous else None,
+                "signal_verified": verified,
+                "signal_verification_status": v_status,
+                "reason": str(payload.get("reason", "")),
                 "capture_ts_ms": capture_ms,
                 "clock_skew_ms": int(skew_ms),
             }
     except Exception:
         pass
-    return {"signal_state": "UNKNOWN", "signal_proof": None, "capture_ts_ms": capture_ms, "clock_skew_ms": int(skew_ms)}
+    return {
+        "signal_state": "UNKNOWN",
+        "raw_signal_state": "UNKNOWN",
+        "signal_proof": None,
+        "signal_verified": False,
+        "signal_verification_status": "UNKNOWN",
+        "reason": "audit_lookup_unavailable",
+        "capture_ts_ms": capture_ms,
+        "clock_skew_ms": int(skew_ms),
+        "ambiguous_transition": False,
+    }
 
 
-def _resolve_signal_state(requested_state, junction_id, approach="N"):
-    """Resolve an explicit signal or fetch live state from Green Corridor."""
-    return _resolve_signal_snapshot(requested_state, junction_id, approach=approach)["signal_state"]
+def _resolve_signal_state(requested_state, junction_id, approach="N", at_ts_ms=None, skew_ms=250):
+    """Resolve capture-time signal state from Green Corridor (returns UNKNOWN without capture timestamp)."""
+    return _resolve_signal_snapshot(requested_state, junction_id, approach=approach, at_ts_ms=at_ts_ms, skew_ms=skew_ms)["signal_state"]
 
 
 def _cleanup_old_videos(max_age_seconds=3600):
@@ -124,16 +173,29 @@ def process_video():
     video_id = f"{uuid.uuid4().hex}.mp4"
     out_path = os.path.join(PROCESSED_DIR, video_id)
 
-    last_check = None
-    last_snapshot = _resolve_signal_snapshot(mode, junction_id, approach)
+    start_ts_raw = request.form.get("video_start_ts_ms")
+    video_start_ts_ms = None
+    if start_ts_raw not in (None, ""):
+        try:
+            video_start_ts_ms = int(start_ts_raw)
+        except (TypeError, ValueError):
+            return jsonify(error="video_start_ts_ms must be an integer epoch millisecond timestamp"), 400
+    try:
+        clock_skew_ms = max(0, min(5000, int(request.form.get("clock_skew_ms", 250))))
+    except (TypeError, ValueError):
+        return jsonify(error="clock_skew_ms must be an integer"), 400
+    allow_live_clock = str(request.form.get("live_capture", "false")).lower() == "true"
 
-    def live_signal():
-        nonlocal last_check, last_snapshot
-        now = time.monotonic()
-        if last_check is None or now - last_check >= 1:
-            last_snapshot = _resolve_signal_snapshot("AUTO", junction_id, approach)
-            last_check = now
-        return last_snapshot["signal_state"]
+    last_snapshot = _resolve_signal_snapshot(
+        mode, junction_id, approach, at_ts_ms=video_start_ts_ms, skew_ms=clock_skew_ms, allow_live_wall_clock=allow_live_clock
+    )
+
+    def capture_time_signal(frame_ts_ms=None):
+        nonlocal last_snapshot
+        last_snapshot = _resolve_signal_snapshot(
+            "AUTO", junction_id, approach, at_ts_ms=frame_ts_ms, skew_ms=clock_skew_ms, allow_live_wall_clock=allow_live_clock
+        )
+        return last_snapshot
 
     try:
         stop_line_ratio = min(0.95, max(0.2, float(request.form.get("stop_line_ratio", 0.85))))
@@ -146,17 +208,23 @@ def process_video():
             temp_in_path,
             out_path,
             signal_state=mode,
-            signal_provider=live_signal if mode == "AUTO" else None,
+            signal_provider=capture_time_signal if mode == "AUTO" else None,
             direction=direction,
+            approach=approach,
             junction_id=junction_id,
             stop_line_ratio=stop_line_ratio,
+            video_start_ts_ms=video_start_ts_ms,
         )
         return jsonify({
             "video_id": video_id,
             "video_url": f"/video/{video_id}",
+            "approach": approach,
+            "video_start_ts_ms": video_start_ts_ms,
             "signal_proof": last_snapshot.get("signal_proof"),
+            "signal_verified": bool(last_snapshot.get("signal_verified", False)),
+            "signal_verification_status": last_snapshot.get("signal_verification_status", "UNKNOWN"),
             "capture_ts_ms": last_snapshot.get("capture_ts_ms"),
-            "clock_skew_ms": last_snapshot.get("clock_skew_ms", 250),
+            "clock_skew_ms": clock_skew_ms,
             **result,
         })
     except Exception as exc:
