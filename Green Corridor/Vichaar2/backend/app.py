@@ -267,9 +267,12 @@ _VERIFIED_CHAIN_CACHE = {}
 
 def _audit_files_sig(db_path, checkpoint_path=None):
     """
-    Lightweight cross-process invalidation signature:
+    Lightweight cross-process invalidation signature (zero persistent handles):
     - stat (st_size, st_mtime_ns) of db, db-wal, and optional external checkpoint
-    - SQLite `PRAGMA data_version` + meta summary (detects same-size WAL UPDATEs immediately)
+    - SIGNAL_AUDIT_STORE.read_change_token(): SHA-256 hash of the 128-byte
+      SQLite DB header (including file change counter) and the head/tail of
+      the WAL file (128 B head + last 4,096 B tail), catching same-size or
+      preserved-mtime out-of-process updates immediately.
     """
     paths = [db_path, f"{db_path}-wal"]
     if checkpoint_path:
@@ -629,7 +632,7 @@ def verify_signal_chain(junction_id, audit_store=None, use_cache=False):
     return result
 
 
-def lookup_signal_at_time(junction_id, at_ts_ms, approach="N", skew_ms=250, max_stale_ms=None, audit_store=None):
+def lookup_signal_at_time(junction_id, at_ts_ms, approach="N", skew_ms=250, max_stale_ms=None, audit_store=None, use_cache=True):
     """Resolve the signed signal entry active at `at_ts_ms`, failing closed on missing, stale, tampered, or ambiguous history."""
     j_key = str(junction_id)
     target_ms = int(at_ts_ms)
@@ -652,7 +655,7 @@ def lookup_signal_at_time(junction_id, at_ts_ms, approach="N", skew_ms=250, max_
         return None
 
     # Never trust a corrupted, truncated, duplicated, or reordered chain for historical enforcement.
-    chain_check = verify_signal_chain(j_key, audit_store=audit_store, use_cache=True)
+    chain_check = verify_signal_chain(j_key, audit_store=audit_store, use_cache=use_cache)
     if not chain_check["chain_valid"]:
         return {
             "junction_id": j_key,
@@ -2562,7 +2565,7 @@ def signal_state(junction_id=None):
             skew_ms = int(request.args.get("skew_ms", 250))
             max_stale_raw = request.args.get("max_stale_ms")
             max_stale_ms = int(max_stale_raw) if max_stale_raw is not None else None
-            resolved = lookup_signal_at_time(normalized_id, int(at_ts_ms), approach=approach, skew_ms=skew_ms, max_stale_ms=max_stale_ms)
+            resolved = lookup_signal_at_time(normalized_id, int(at_ts_ms), approach=approach, skew_ms=skew_ms, max_stale_ms=max_stale_ms, use_cache=False)
         except ValueError:
             return jsonify(error="at_ts_ms, skew_ms and max_stale_ms must be integers"), 400
         if not resolved:
@@ -2616,7 +2619,7 @@ def signal_audit_endpoint(junction_id):
             return jsonify(error="Invalid approach"), 400
         try:
             skew_ms = int(request.args.get("skew_ms", 250))
-            resolved = lookup_signal_at_time(j_key, int(at_ts_ms), approach=approach, skew_ms=skew_ms)
+            resolved = lookup_signal_at_time(j_key, int(at_ts_ms), approach=approach, skew_ms=skew_ms, use_cache=False)
         except ValueError:
             return jsonify(error="at_ts_ms and skew_ms must be integers"), 400
         if not resolved:

@@ -983,6 +983,39 @@ class TestPhase3dCacheAndReplay(unittest.TestCase):
             # Reused nonce -> rejected (409)
             self.assertEqual(anon.post("/get-corridor-signals", json=good, headers=headers).status_code, 409)
 
+    def test_preserved_timestamp_tamper_detected(self):
+        """
+        Phase 3e: even when an out-of-process SQLite tamper restores exact
+        original atime/mtime via os.utime(), read_change_token() (WAL header/tail
+        SHA-256) and use_cache=False both reject the tampered chain.
+        """
+        import sqlite3
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = os.path.join(tmp, "c_utime.db")
+            self._populate_and_warm(db_path, "12", n=6)
+            wal_path = db_path + "-wal"
+            orig_db_stat = os.stat(db_path)
+            orig_wal_stat = os.stat(wal_path) if os.path.exists(wal_path) else None
+
+            conn = sqlite3.connect(db_path)
+            conn.execute("DROP TRIGGER trg_signal_audit_no_update")
+            conn.execute("UPDATE signal_audit_entries SET phase_color='ALL_RED' WHERE junction_id='12' AND seq=2")
+            conn.commit()
+            conn.close()
+
+            # Restore exact original timestamps on DB and WAL files
+            os.utime(db_path, ns=(orig_db_stat.st_atime_ns, orig_db_stat.st_mtime_ns))
+            if orig_wal_stat is not None and os.path.exists(wal_path):
+                os.utime(wal_path, ns=(orig_wal_stat.st_atime_ns, orig_wal_stat.st_mtime_ns))
+
+            # Both cached path and strict uncached approval path must fail closed
+            lk_cached = app.lookup_signal_at_time("12", 1500, approach="N", skew_ms=100, use_cache=True)
+            self.assertEqual(lk_cached["verification_status"], "INVALID")
+            self.assertEqual(lk_cached["signal_state"], "UNKNOWN")
+            lk_strict = app.lookup_signal_at_time("12", 1500, approach="N", skew_ms=100, use_cache=False)
+            self.assertEqual(lk_strict["verification_status"], "INVALID")
+            self.assertEqual(lk_strict["signal_state"], "UNKNOWN")
+
 
 if __name__ == "__main__":
     unittest.main()
