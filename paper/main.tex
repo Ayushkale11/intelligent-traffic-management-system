@@ -14,87 +14,190 @@
 
 \begin{document}
 
-\title{Fail-Safe Closed-Loop Corridor Control with Non-Repudiable, Signal-Aware Automated Traffic Enforcement}
+\title{Intelligent Traffic Management System: Fail-Safe Coordination of Connected Traffic Signals with Multi-Ambulance Green Corridor and Non-Repudiable Violation Enforcement}
 
 \author{
-\IEEEauthorblockN{Ayush Kale}
-\IEEEauthorblockA{\textit{Department of Computer / Information Technology} \\
-\textit{EDI TY Project} \\
-Repository: \url{https://github.com/Ayushkale11/intelligent-traffic-management-system}}
+\IEEEauthorblockN{Sonali Deshmukh}
+\IEEEauthorblockA{\textit{Vishwakarma Institute of Technology}\\
+Pune, India\\
+sonali.deshmukh@vit.edu}
+\and
+\IEEEauthorblockN{Aayush P. Kalamkar}
+\IEEEauthorblockA{\textit{Vishwakarma Institute of Technology}\\
+Pune, India\\
+aayush.kalamkar24@vit.edu}
+\and
+\IEEEauthorblockN{Ayush R. Kale}
+\IEEEauthorblockA{\textit{Vishwakarma Institute of Technology}\\
+Pune, India\\
+ayush.kale24@vit.edu}
+\and
+\IEEEauthorblockN{Arya A. Kale}
+\IEEEauthorblockA{\textit{Vishwakarma Institute of Technology}\\
+Pune, India\\
+arya.kale24@vit.edu}
+\and
+\IEEEauthorblockN{Varsha V. Kanakdande}
+\IEEEauthorblockA{\textit{Vishwakarma Institute of Technology}\\
+Pune, India\\
+varsha.kanakdande24@vit.edu}
 }
 
 \maketitle
 
 \begin{abstract}
-Smart-city deployments frequently operate adaptive signal controllers, emergency green-corridor preemption, and automated red-light violation enforcement as disconnected silos. That separation introduces three critical failure modes in real-world deployment: (i) unsafe phase transitions or downstream spillback under sudden emergency overrides and camera outages, (ii) false red-light citations caused by yellow-phase clearing and NTP clock skew between cameras and signal controllers, and (iii) repudiable violation records that lack cryptographic binding to the capture-time signal state. This paper presents an integrated, fail-safe cyber-physical traffic architecture coupling YOLOv8+ByteTrack camera demand estimation, safety-interlocked adaptive and reinforcement-learning (RL) signal control (\emph{Fixed-Time}, \emph{Actuated}, \emph{Max-Pressure}, \emph{Fair Density}, and trained SUMO \emph{PPO v2/v3} policies), multi-ambulance green-corridor preemption with conflict resolution, and non-repudiable signal-aware enforcement. Every displayed phase transition is appended to a per-junction HMAC-SHA256 hash-chained audit log, and each violation binds plate/frame SHA-256 digests, capture timestamps, and the signed signal entry into a tamper-evident evidence bundle. Across five-seed corridor benchmarks (0 MMU conflicts), \emph{Max-Pressure} with Green Corridor cuts rush-hour ambulance travel time by 52.5\% (151.2\,s $\rightarrow$ 71.8\,s), while real SUMO~1.29 multi-junction simulations demonstrate +20.2\% throughput and $-8.9\%$ CO$_2$ emissions over Fixed-Time. Safety-stack ablations show disabling clearance produces 450 unsafe zero-clearance conflicting switches and disabling spillback gating raises downstream overflow ticks by 53.8\% (13 $\rightarrow$ 20). Under simulated NTP clock skew up to $\pm 1000$\,ms ($n=2{,}000$ crossings), our skew-aware audit guard reduces false red-light citations from 37.2--40.7\% (naive) and 0.3--4.0\% (yellow-aware only) to \textbf{0.00\%}, while achieving \textbf{100\% (120/120)} single-field tamper detection at 14.4\,$\mu$s per transition.
+Urban traffic management combines adaptive signal control, emergency-vehicle priority, and automated rule enforcement, yet these subsystems are typically engineered and evaluated in isolation. This paper extends our simulation-based Intelligent Traffic Management System (ITMS) into a closed-loop, fail-safe cyber-physical prototype connecting camera-derived queue estimation, multi-policy signal control, multi-ambulance green-corridor preemption with conflict resolution, and non-repudiable signal-aware violation enforcement. In our paired 2$\times$2 SUMO evaluation across six demand scenarios and five seeds, mixed-demand PPO lowered mean waiting time from 16.0\,s (PPO~v2) to 13.6\,s but remained statistically indistinguishable from max-pressure (13.2\,s), actuated (13.1\,s), and 15\,s fixed-time control (13.0\,s), while single-ambulance priority shortened travel time by 24--34\% (30--52\,s) at 0.2--1.1\,s extra delay for other vehicles. We then close the real-world safety, integration, and evidentiary gaps: (i) a hard-locked \textsc{Yellow} (3\,s) $\rightarrow$ \textsc{All-Red} (2\,s) clearance interlock, MMU conflict monitor, \textsc{Failsafe\_Local} camera-dropout fallback, post-corridor recovery, and anti-spillback gating; (ii) an HMAC-SHA256 hash-chained signal-phase audit log with $\pm\Delta_{\text{skew}}$ boundary abstention (\textsc{Ambiguous\_Transition}) and disk-based SHA-256 evidence bundles; and (iii) extended five-seed corridor, real SUMO~1.29 emissions, and real 4K Mumbai traffic video evaluations. Across extended benchmarks (0 MMU faults), \emph{Max-Pressure} with Green Corridor cuts rush-hour ambulance travel time by 52.5\% (151.2\,s $\rightarrow$ 71.8\,s), and in SUMO~1.29 delivers +20.2\% throughput and $-8.9\%$ CO$_2$ over fixed-time control. Disabling clearance produces 450 unsafe zero-clearance conflicting switches; disabling spillback raises downstream overflow ticks by 53.8\% (13 $\rightarrow$ 20). Under simulated NTP clock skew up to $\pm 1000$\,ms ($n=2{,}000$ crossings), our skew-aware guard reduces false red-light citations from 37.2--40.7\% (naive) and 0.3--4.0\% (yellow-aware only) to \textbf{0.00\%}, with \textbf{100\% (120/120)} single-field tamper detection at 14.4\,$\mu$s per transition. On real footage, YOLO11s plate detection reached 94.14\% precision and 80.57\% mAP@50 (13 images, 21 plates), while YOLOv8+ByteTrack demand counting ran at 149.8\,ms/frame (6.68\,FPS CPU) with pilot MAE\,=\,2.83 ($n=6$ frames). The system remains a research prototype and does not control live city infrastructure.
 \end{abstract}
 
 \begin{IEEEkeywords}
-Intelligent Transportation Systems, Traffic Signal Control, Emergency Vehicle Preemption, Tamper-Evident Audit Logging, Clock Skew, Automated Enforcement, SUMO
+intelligent transportation systems, traffic signal control, reinforcement learning, proximal policy optimization, max-pressure, emergency vehicle preemption, safety interlock, tamper-evident logging, clock skew, SUMO, license plate detection
 \end{IEEEkeywords}
 
 \section{Introduction}
-Urban intersections face simultaneous pressure to minimize routine congestion, clear corridors rapidly for emergency vehicles, and enforce red-light compliance fairly. Conventional deployments treat these functions independently: computer-vision counters feed dashboards without closed-loop signal actuation, emergency vehicle preemption (EVP) overrides disregard post-corridor cross-street starvation or downstream spillback, and automated number-plate recognition (ANPR) cameras issue citations using unsynchronized live polls rather than verified capture-time signal states.
+Fixed-time signal plans cannot respond to changing demand, and delays at signals affect both everyday traffic and emergency response. Reinforcement learning (RL) has been studied for adaptive signal control for more than two decades~\cite{wiering2000marl,arel2010rl,eltantawy2013marlin}, and deep RL has produced many proposals for single junctions and networks~\cite{genders2016drl,wei2018intellilight,wei2019colight,chu2020maddpg}. Surveys nevertheless point to open problems in coordination, robustness to changing demand, and transfer from simulation to practice~\cite{yau2017survey,miletic2022review,noaeen2022review}, and benchmark studies show that learned controllers are not always better than well-tuned classical ones~\cite{ault2021resco}.
 
-Disconnecting control from enforcement creates both physical safety risks and legal/evidentiary vulnerabilities. First, naive reinforcement learning (RL) and heuristic controllers often omit mandatory yellow and all-red clearance intervals in simulation~\cite{koonce2008signal,nema2003ts2}, artificially lowering reported delay while risking right-angle collisions if deployed directly. Second, camera--controller clock skew~\cite{mills1991ntp} and ambiguous yellow transitions routinely trigger false red-light citations during the exact clearance windows designed to keep intersections safe. Third, inline database blobs without cryptographic hashes leave violation records vulnerable to silent post-hoc modification.
+Beyond signal optimization alone, deploying emergency-vehicle priority alongside automated violation enforcement introduces three practical failure modes rarely addressed together: (i) \emph{unsafe phase transitions and downstream spillback} when emergency overrides bypass clearance timing or camera feeds drop out; (ii) \emph{false red-light citations} during \textsc{Yellow} clearance or under camera--controller NTP clock skew~\cite{mills1991ntp}; and (iii) \emph{repudiable violation records} lacking cryptographic binding to capture-time signal state and authenticated access control.
 
-To address these gaps without requiring heavy online multi-agent RL retraining, we design and evaluate an end-to-end cyber-physical system (CPS) featuring:
-\begin{enumerate}
-    \item \textbf{Unified closed-loop architecture} connecting YOLOv8~\cite{jocher2023yolov8} + ByteTrack~\cite{zhang2022bytetrack} demand estimation, selectable adaptive/RL controllers (\emph{Fixed-Time}, \emph{Actuated}, \emph{Max-Pressure}~\cite{varaiya2013maxpressure}, \emph{Fair Density}, and trained SUMO \emph{PPO v2/v3}~\cite{schulman2017ppo}), and multi-ambulance preemption with conflict resolution.
-    \item \textbf{Hard-locked safety interlock stack} enforcing mandatory \textsc{Yellow} (3\,s) $\rightarrow$ \textsc{All-Red} (2\,s) clearance, a Malfunction Management Unit (MMU) conflict monitor, \textsc{Failsafe\_Local} fallback on stale camera feeds, post-corridor recovery (12\,s), and anti-spillback gating.
-    \item \textbf{Non-repudiable signal-to-citation evidence chain} using a per-junction HMAC-SHA256~\cite{rfc2104hmac} hash-chained signal-phase audit log~\cite{crosby2009efficient}, conservative $\pm\Delta_{\text{skew}}$ boundary abstention (\textsc{Ambiguous\_Transition}), and disk-based SHA-256 tamper-evident evidence bundles.
-    \item \textbf{Reproducible empirical validation} across deterministic multi-seed corridor benchmarks, real SUMO~1.29 microscopic emissions simulations~\cite{lopez2018sumo}, safety ablations, camera noise/dropout stress tests, NTP clock-skew false-citation experiments, cryptographic tamper/scalability tests, and real Mumbai 4K traffic video profiling.
-\end{enumerate}
-
-\section{Related Work}
-Classic adaptive control dates back to Webster's delay formula~\cite{webster1958traffic} and actuated gap-out timing~\cite{koonce2008signal}. Varaiya's Max-Pressure (backpressure) controller~\cite{varaiya2013maxpressure} maximizes upstream-minus-downstream queue differential and provides strong throughput stability guarantees. Modern RL methods such as PPO~\cite{schulman2017ppo}, PressLight~\cite{wei2019presslight}, and CoLight~\cite{wei2019colight} learn network-level coordination in simulators such as SUMO~\cite{lopez2018sumo}, as surveyed by Wei et al.~\cite{wei2021survey}. However, many RL benchmarks evaluate delay without enforcing hardware-style NEMA~TS~2 clearance intervals~\cite{nema2003ts2} or explicit MMU conflict monitoring.
-
-On the perception side, YOLOv8~\cite{jocher2023yolov8} combined with ByteTrack~\cite{zhang2022bytetrack} enables multi-object tracking across low-confidence frames for queue and approach counting. Yet real-world enforcement systems rarely propagate camera uncertainty or NTP synchronization drift~\cite{mills1991ntp} into citation admissibility. On the security side, tamper-evident hash-chained logs~\cite{crosby2009efficient} and keyed HMAC signatures~\cite{rfc2104hmac} are standard for auditability, but their integration into real-time intersection phase controllers to cryptographically bind ANPR evidence remains underexplored.
-
-\section{System Architecture \& Threat Model}
-The system comprises three interconnected services communicating over authenticated HTTP APIs:
+This paper substantially extends our initial ITMS simulation prototype into a connected, fail-safe, cryptographically auditable architecture. Our contributions are:
 \begin{itemize}
-    \item \textbf{Perception \& Violation Service} (\texttt{VD/camera\_demand.py}, \texttt{forvideo.py}, \texttt{detector.py}): Estimates N/S/E/W vehicle queues via YOLOv8+ByteTrack inside normalized approach polygons and performs bidirectional stop-line red-light and helmet violation detection with EasyOCR plate reading.
-    \item \textbf{Green Corridor \& Signal Controller} (\texttt{app.py}): Runs selectable normal-mode policies, multi-ambulance route preemption with conflict resolution, hard-locked safety interlocks, and the per-junction signed signal-phase audit chain.
-    \item \textbf{Enforcement \& Evidence Backend} (\texttt{index.js}, \texttt{db.js}, \texttt{evidence\_store.js}): Uses \texttt{scrypt}-hashed admin credentials with MongoDB TTL sessions, stores media on disk (eliminating inline base64 blobs), generates HMAC-signed temporary viewing URLs, and seals capture-time evidence bundles.
+    \item \textbf{Multi-policy signal control with an honest RL benchmark:} A paired comparison of single-demand PPO~(v2), mixed-demand PPO~(mixed), multi-junction PPO~(v3), fixed-time, SUMO actuated, fair density, and max-pressure control---preserving our negative result that local PPO does not beat the strongest classical baselines.
+    \item \textbf{Safety-interlocked multi-ambulance Green Corridor:} Time-to-arrival preemption handling multiple simultaneous emergency vehicles with conflict resolution, hard-locked \textsc{Yellow} (3\,s) $\rightarrow$ \textsc{All-Red} (2\,s) clearance, an MMU conflict monitor, \textsc{Failsafe\_Local} camera-dropout fallback, post-corridor recovery, and anti-spillback gating, validated by systematic ablation.
+    \item \textbf{Non-repudiable signal-to-citation evidence chain:} A per-junction HMAC-SHA256~\cite{rfc2104hmac} hash-chained signal-phase audit log~\cite{crosby2009efficient} with $\pm\Delta_{\text{skew}}$ boundary abstention (\textsc{Ambiguous\_Transition}), PBKDF2/HMAC driver dispatch auth, \texttt{scrypt} admin sessions, and disk-based SHA-256 evidence bundles.
+    \item \textbf{Expanded empirical evaluation:} Real SUMO~1.29 multi-junction emissions (CO$_2$, NO$_x$), NTP clock-skew false-citation experiments, cryptographic tamper/scalability tests, and real-video camera-to-controller profiling alongside the YOLO11s plate detector.
 \end{itemize}
 
-\subsection{Safety Interlock State Machine}
-Every tick passes the requested green set $G_{\text{req}}$ through \texttt{verify\_no\_conflict} (MMU monitor) and \texttt{apply\_safety\_interlock}. In the live API, \texttt{enable\_clearance} is unconditionally locked to \texttt{True} so untrusted clients cannot suppress yellow ($t_y = 3$\,s) or all-red ($t_r = 2$\,s) clearance. When any conflicting request arrives, the controller latches \textsc{All-Red} and logs an \texttt{MMU\_CONFLICT\_FAULT}. If a camera feed exceeds its TTL, \textsc{Failsafe\_Local} reverts the junction to a fixed-green cycle. Downstream occupancy $\ge 0.90$ triggers \textsc{Spillback\_Hold}. Following preemption release, a 12\,s \textsc{Corridor\_Recovery} window prioritizes starved cross-streets.
+\section{Related Work}
+\subsection{Learning-Based Signal Control}
+Early work applied tabular and multi-agent Q-learning to traffic lights~\cite{wiering2000marl,arel2010rl,eltantawy2013marlin}. Deep RL then introduced richer state representations and reward designs~\cite{genders2016drl,wei2018intellilight}, pressure-based rewards~\cite{wei2019presslight}, graph attention for neighbor information~\cite{wei2019colight}, and decentralized agents that scale to large networks~\cite{chu2020maddpg,chen2020thousand}. Reviews are provided in~\cite{yau2017survey,miletic2022review,noaeen2022review,xiao2026survey}. RESCO and LibSignal compare learned controllers with baselines under common settings~\cite{ault2021resco,mei2022libsignal}, and SUMO-RL provides a Gym interface to SUMO~\cite{alegre2019sumorl}.
 
-\subsection{Threat Model \& Cryptographic Evidence Chain}
-We consider four threats: (T1) \emph{unauthorized emergency preemption} (mitigated via PBKDF2 driver authentication and revocable HMAC-SHA256 dispatch tokens); (T2) \emph{tampering with stored evidence images} (mitigated via disk-stored SHA-256 hashes verified on serve, returning HTTP~409 on mismatch); (T3) \emph{retroactive rewriting or reordering of signal logs} (mitigated via chained entries $H_i = \mathrm{SHA256}(\mathrm{canonical}(j, i, t_i, p_i, G_i, Y_i, m_i, \mathrm{mmu}_i, H_{i-1}))$ and $\sigma_i = \mathrm{HMAC}_K(H_i)$); and (T4) \emph{false citations at transition boundaries under NTP skew $\pm\Delta$}.
+\subsection{Classical Control and Signal Safety}
+Webster's method sets fixed timings from measured flows~\cite{webster1958traffic}, and adaptive systems such as SCOOT adjust timings from detectors~\cite{hunt1981scoot}. Max-pressure control selects the phase with the greatest queue-based pressure and offers throughput stability guarantees~\cite{varaiya2013maxpressure}. Practical field controllers further enforce minimum green, yellow/all-red clearance, and conflict monitoring~\cite{koonce2008signal,nema2003ts2}, which simulation-only RL studies frequently omit.
 
-For a crossing observed at timestamp $t_c$ with uncertainty bound $\Delta$, \texttt{lookup\_signal\_at\_time} inspects every transition entry $e_i$ satisfying $|t_i - t_c| \le \Delta$ together with its predecessor $e_{i-1}$. If the approach signal color differs anywhere in that set, the controller returns \textsc{Ambiguous\_Transition}, causing automated enforcement to abstain and route the event to human review. Accepted citations persist a signed canonical bundle binding \texttt{violation\_id}, \texttt{numberplate}, $t_c$, $\Delta$, \texttt{plate\_hash}, \texttt{frame\_hash}, and $(H_i, i, p_i, \sigma_i)$, verifiable end-to-end via \texttt{/api/evidence/:id/bundle/verify}.
+\subsection{Emergency Vehicle Priority}
+Reviews of route optimization and signal preemption for emergency vehicles~\cite{humagain2020evp,hao2024everysecond} highlight the scarcity of real-world deployments and the delay imposed on cross traffic. EMVLight learns routing and preemption jointly with multi-agent RL~\cite{su2023emvlight}. We instead employ explicit, inspectable time-to-arrival rules layered above a safety interlock so every override and conflict resolution is auditable.
 
-\section{Experimental Setup}
-We evaluate five research suites (CPU-only, reproducible via \texttt{research\_benchmarks.py}, \texttt{sumo\_paper\_eval.py}, and \texttt{evaluate\_cv\_anpr.py}):
+\subsection{Automated License Plate Recognition \& Tamper-Evident Logging}
+ALPR pipelines comprise plate detection, image enhancement, and character recognition~\cite{shashirangana2021alpr}, with YOLO11~\cite{jocher2024yolo11} and ByteTrack~\cite{zhang2022bytetrack} enabling real-time tracking and queue estimation. Cryptographic hash chaining~\cite{crosby2009efficient} and keyed HMAC signatures~\cite{rfc2104hmac} provide tamper-evident auditability, while NTP synchronization error~\cite{mills1991ntp} governs timestamp uncertainty in distributed sensors. Binding these primitives directly into intersection phase logs for citation admissibility remains underexplored.
+
+\section{System Architecture \& Threat Model}
+The upgraded ITMS connects three live HTTP microservices backed by MongoDB and disk storage:
 \begin{enumerate}
-    \item \textbf{Multi-Seed Corridor Benchmark:} 5 seeds ($11,22,33,44,55$), 180\,s episodes, 4 junctions, 4 demand profiles (\emph{low}, \emph{rush\_hour}, \emph{incident\_blockage}, \emph{multi\_ambulance}), comparing \emph{Fixed-Time}, \emph{Actuated}, \emph{Max-Pressure}, \emph{Fair Density}, and real trained \emph{PPO v2} and \emph{PPO v3} models with and without Green Corridor preemption. We report average/p95 wait, ambulance trip time, Jain's fairness index~\cite{jain1984quantitative}, and MMU fault count.
-    \item \textbf{Real SUMO~1.29 Emissions Benchmark:} 5 seeds $\times$ 300\,s on the 4-junction \texttt{v3.sumocfg} network measuring arrived throughput, waiting time, CO$_2$, NO$_x$, and fuel consumption (HBEFA emission model).
-    \item \textbf{Safety-Stack Ablation:} Evaluates full safety stack versus disabling post-corridor recovery, spillback gating, or clearance interlock (simulator-only override preserving the live API invariant) under \emph{incident\_blockage}.
-    \item \textbf{Perception Uncertainty \& Clock-Skew Studies:} Injects 0--50\% multiplicative Gaussian queue-count noise plus a 15\,s camera dropout on J1, and simulates $n=2{,}000$ crossings near \textsc{Green}$\rightarrow$\textsc{Yellow}$\rightarrow$\textsc{All-Red}$\rightarrow$\textsc{Red} transitions under NTP skews $\pm 0,100,250,500,1000$\,ms.
-    \item \textbf{Audit Tamper, Scalability \& Real-Video Profile:} Injects 120 single-field mutations across 6 audit fields, measures chain append/verify time (100--5{,}000 entries) and controller tick scaling (4--32 junctions), and profiles real 4K Mumbai traffic footage (\texttt{traffic~(1).mp4}) including a 6-frame visually audited pilot count check.
+    \item \textbf{Perception \& Violation Service} (\texttt{VD/camera\_demand.py}, \texttt{forvideo.py}, \texttt{detector.py}): Counts N/S/E/W approach queues using YOLOv8+ByteTrack inside normalized ROI polygons and pushes demand to the controller. Violation detection checks bidirectional stop-line crossings against capture-time signal state (preserving \textsc{Yellow} and mapping \textsc{Ambiguous\_Transition} $\rightarrow$ \textsc{Unknown}) alongside YOLO11s plate detection and EasyOCR reading.
+    \item \textbf{Green Corridor \& Signal Controller} (\texttt{app.py}): Exposes selectable normal-mode policies (\texttt{density\_fair}, \texttt{actuated}, \texttt{max\_pressure}, \texttt{ppo}, \texttt{ppo\_v3}, \texttt{fixed\_time}), multi-ambulance route preemption with conflict resolution, hard-locked safety interlocks, and the per-junction signed signal-phase audit chain.
+    \item \textbf{Enforcement \& Evidence Backend} (\texttt{index.js}, \texttt{db.js}, \texttt{evidence\_store.js}): Replaces hardcoded passwords with \texttt{scrypt}-verified admin login, MongoDB TTL session records, and optional operator API-key gating. Media files are persisted on disk (no inline base64 blobs for new records) with SHA-256 hashes, temporary HMAC-signed viewing URLs, and cryptographic evidence bundles.
 \end{enumerate}
 
-\section{Results \& Discussion}
+\subsection{Safety Interlock State Machine}
+Every control tick routes the requested green set $G_{\text{req}}$ through an MMU conflict check (\texttt{verify\_no\_conflict}) and \texttt{apply\_safety\_interlock}. In the live API, \texttt{enable\_clearance} is hard-locked to \texttt{True} so external JSON requests cannot bypass mandatory \textsc{Yellow} (3\,s) $\rightarrow$ \textsc{All-Red} (2\,s) clearance. Any conflicting request latches \textsc{All-Red} and records an \texttt{MMU\_CONFLICT\_FAULT}. Expired camera feeds trigger \textsc{Failsafe\_Local} fixed-green operation; downstream occupancy $\ge 0.90$ triggers \textsc{Spillback\_Hold}; and preemption release opens a 12\,s \textsc{Corridor\_Recovery} window prioritizing starved cross-streets. Routing requests to OSRM cache prior routes and fall back to linear interpolation if offline.
 
-\subsection{Multi-Seed Corridor Policy Performance}
-\begin{figure*}[t]
-    \centering
-    \includegraphics[width=\textwidth]{fig1_policy_comparison.pdf}
-    \caption{Multi-seed corridor benchmark (mean $\pm$ std, 5 seeds) across four demand profiles comparing baseline, adaptive, RL (\emph{PPO v3}), and Green Corridor (GC) preemption policies on (a) average wait, (b) ambulance trip time, and (c) Jain's fairness index. All runs recorded 0 MMU faults.}
-    \label{fig:policy}
-\end{figure*}
+\subsection{Authentication \& Cryptographic Evidence Chain}
+Emergency drivers authenticate via PBKDF2-SHA256 (\texttt{/auth/driver-login}) to receive revocable HMAC-SHA256 dispatch tokens required for emergency preemption when \texttt{DISPATCH\_AUTH\_REQUIRED=1}. For signal-to-citation non-repudiation, each phase change appends a canonicalized entry:
+\begin{equation}
+H_i = \mathrm{SHA256}\!\left(\mathrm{canon}(j, i, t_i, p_i, G_i, Y_i, m_i, \mathrm{mmu}_i, H_{i-1})\right),
+\end{equation}
+signed as $\sigma_i = \mathrm{HMAC}_K(H_i)$. For a violation captured at timestamp $t_c$ with NTP uncertainty bound $\Delta$, \texttt{lookup\_signal\_at\_time} inspects every transition entry $e_i$ satisfying $|t_i - t_c| \le \Delta$ together with its predecessor $e_{i-1}$. If the approach color differs anywhere within that set, the controller returns \textsc{Ambiguous\_Transition} so automated enforcement abstains into human review. Accepted citations persist a canonical SHA-256/HMAC evidence bundle binding \texttt{violation\_id}, \texttt{numberplate}, $t_c$, $\Delta$, \texttt{plate\_hash}, \texttt{frame\_hash}, and $(H_i, i, p_i, \sigma_i)$, verifiable end-to-end via \texttt{/api/evidence/:id/bundle/verify} (HTTP~409 on hash mismatch).
 
-Fig.~\ref{fig:policy} summarizes performance across all four demand scenarios with 0 MMU conflicts. Under \emph{rush\_hour}, adding Green Corridor preemption to \emph{Max-Pressure} cuts ambulance trip time from $151.2\pm0.4$\,s (\emph{Fixed-Time}) to $71.8\pm0.6$\,s (\textbf{$-52.5\%$}) while maintaining low average wait ($6.74\pm0.18$\,s) and high fairness ($0.95\pm0.02$). \emph{PPO v3 + GC} achieves the minimum possible ambulance trip time ($71.4\pm0.0$\,s) across all scenarios, though at lower approach fairness ($0.77$--$0.86$) than \emph{Density-Fair + GC} ($0.99$) because the trained RL policy prioritizes dominant axes aggressively. Notably, \emph{Density-Fair} without preemption timed out for the ambulance within 180\,s in heavy \emph{rush\_hour}/\emph{incident\_blockage} runs, highlighting the necessity of explicit corridor preemption under strict 4-phase round-robin fairness.
+\section{Method \& Experimental Setup}
 
-\subsection{Real SUMO~1.29 Microscopic Emissions Evaluation}
-Table~\ref{tab:sumo} reports real microscopic SUMO~1.29 results (5 seeds $\times$ 300\,s) on \texttt{v3.sumocfg}. \emph{Max-Pressure} increases arrived throughput by \textbf{+20.2\%} over \emph{Fixed-Time} ($94.0$ vs.\ $78.2$ vehicles), cuts average vehicle wait from $2.448$\,s to $0.088$\,s, and reduces CO$_2$ by \textbf{$-8.9\%$}, NO$_x$ by \textbf{$-9.9\%$}, and fuel consumption by \textbf{$-8.9\%$}. During \emph{Max-Pressure} and \emph{Actuated} runs without yellow transition steps inside the TraCI script, SUMO emitted emergency red-light braking warnings---empirically reinforcing why our safety interlock must remain enforced ahead of any phase actuation.
+\subsection{Original 2$\times$2 SUMO Network \& PPO Formulations}
+Initial paired experiments use SUMO~1.29~\cite{lopez2018sumo} on a 2$\times$2 grid of four-way junctions (A0, A1, B0, B1) with 300\,m links, two lanes per approach, and 13.9\,m/s speed limit. Six 600\,s demand scenarios (Table~\ref{tab:scenarios}) are evaluated with five paired seeds (1--5).
 
 \begin{table}[t]
 \centering
-\caption{Real SUMO~1.29 Multi-Junction Results (5 Seeds $\times$ 300\,s, Mean $\pm$ Std)}
+\caption{Original 2$\times$2 SUMO Evaluation Demand Scenarios (600\,s)}
+\label{tab:scenarios}
+\begin{tabular}{lcc}
+\toprule
+\textbf{Scenario} & \textbf{Vehicles} & \textbf{NS Share of Trips} \\
+\midrule
+Low & 350 & 50\% \\
+Medium & 700 & 50\% \\
+High & 1000 & 50\% \\
+NS-heavy & 800 & 80\% \\
+EW-heavy & 800 & 20\% \\
+Random & 800 & 60\% \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Following the standard MDP formulation~\cite{sutton2018rl}, each junction shares one policy operating on a 10-value local observation (four incoming vehicle counts $/50$, four halted counts $/30$, current green axis, elapsed green $/60$\,s), choosing NS or EW green every 5\,s (10\,s min green, 3\,s yellow). The reward is
+\begin{equation}
+r_t = \mathrm{clip}\!\left((h_{t-1}-h_t)/5 - h_t/20 - 0.5\,u_t,\; -10,\; 10\right),
+\end{equation}
+where $h_t$ is halted vehicles on incoming edges and $u_t \in \{0,1\}$ indicates a switch request, optimized via PPO~\cite{schulman2017ppo}, GAE~\cite{schulman2016gae}, and Adam~\cite{kingma2015adam} ($\mathrm{MLP}\,2\times128$, lr~$3\times10^{-4}$, batch 64, 10 epochs, $\gamma=0.99$, $\lambda=0.95$, $\epsilon=0.2$). PPO~(v2) was trained via Stable-Baselines3~\cite{raffin2021sb3} on a single junction for 120{,}000 steps; PPO~(mixed) trained with parameter sharing across all four junctions on randomized demand (300--1100 vehicles, 15--85\% NS share) for 600 episodes (288{,}000 decisions). Max-pressure~\cite{varaiya2013maxpressure} selects the direction maximizing $p_d = \sum_{(i,o)\in d}(q_i - q_o)$. Single-ambulance preemption departs at 90\,s along a 1{,}200\,m route (A0--B0--B1) using $\mathrm{ETA}=d_r/\max(v,5\,\mathrm{m/s}) \le 14$\,s.
+
+\subsection{Extended Track B Evaluation Suites}
+To rigorously evaluate the newly added safety, multi-ambulance, emissions, camera, and cryptographic layers, we run five additional reproducible suites (\texttt{research\_benchmarks.py}, \texttt{sumo\_paper\_eval.py}, \texttt{evaluate\_cv\_anpr.py}):
+\begin{enumerate}
+    \item \textbf{Multi-Seed Extended Corridor Benchmark:} 5 seeds (11--55), 180\,s, 4 demand profiles (\emph{low}, \emph{rush\_hour}, \emph{incident\_blockage}, \emph{multi\_ambulance}) comparing \emph{Fixed-Time}, \emph{Actuated}, \emph{Max-Pressure}, \emph{Fair Density}, and real trained \emph{PPO~v2}/\emph{PPO~v3} weights with and without Green Corridor, reporting avg/p95 wait, ambulance trip time, Jain's fairness index~\cite{jain1984quantitative}, and MMU faults.
+    \item \textbf{Real SUMO~1.29 Emissions Benchmark:} 5 seeds $\times$ 300\,s on the 4-junction \texttt{v3.sumocfg} network measuring arrived trips, avg wait, CO$_2$, and NO$_x$.
+    \item \textbf{Safety-Stack Ablation:} Full stack vs.\ disabling recovery, spillback gating, or clearance interlock (simulator-only override leaving live API safety lock intact) under \emph{incident\_blockage}, tracking unsafe zero-clearance conflicting switches and downstream overflow ticks.
+    \item \textbf{Noise/Dropout \& Clock-Skew Studies:} 0--50\% multiplicative queue-count noise plus a 15\,s J1 camera dropout, and $n=2{,}000$ simulated boundary crossings under NTP skews $\pm 0$ to $\pm 1000$\,ms comparing naive live-poll, yellow-aware, and skew-aware enforcement.
+    \item \textbf{Audit Tamper, Scalability \& Real-Video Profile:} 120 single-field mutations across 6 audit fields, chain append/verify timing (100--5{,}000 entries), controller scaling (4--32 junctions), and CPU latency + 6-frame visual pilot count audit on 4K Mumbai traffic footage (\texttt{traffic~(1).mp4}).
+\end{enumerate}
+
+\section{Results}
+
+\subsection{2$\times$2 SUMO Paired Network \& Single-Ambulance Results}
+Tables~\ref{tab:orig_net} and~\ref{tab:orig_gc} retain our original 30-run paired SUMO evaluation. PPO~(mixed) lowered mean waiting time relative to PPO~(v2) by $2.4\pm1.5$\,s (fixing low-demand from 19.9\,s to 9.8\,s and EW-heavy from 19.5\,s to 15.3\,s) and outperformed 20\,s and 30\,s fixed plans by $6.0\pm1.2$\,s and $15.5\pm2.0$\,s. However, it remained statistically indistinguishable from max-pressure ($0.4\pm0.7$\,s), actuated ($0.5\pm1.6$\,s), and 15\,s fixed-time ($0.6\pm1.0$\,s)---all 95\% CIs include zero. Single-ambulance Green Corridor priority reduced travel time by 24--34\% (30--52\,s) across all six configurations at only 0.2--1.1\,s extra wait for other vehicles (free-flow bound $\approx 86$\,s).
+
+\begin{table}[t]
+\centering
+\caption{Original Mean Network Results Over 30 Paired SUMO Runs}
+\label{tab:orig_net}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{lccccc}
+\toprule
+\textbf{Control} & \textbf{Wait (s)} & \textbf{Travel (s)} & \textbf{Queue} & \textbf{Trips} & \textbf{Switches} \\
+\midrule
+Fixed 15\,s & 13.0 & 100.7 & 15.4 & 605 & 156 \\
+Fixed 20\,s & 19.6 & 107.8 & 23.8 & 598 & 116 \\
+Fixed 30\,s & 29.1 & 116.7 & 36.2 & 578 & 76 \\
+Actuated & 13.1 & 97.1 & 17.2 & 612 & n/a \\
+Max-pressure & 13.2 & 99.5 & 15.4 & 613 & 140 \\
+PPO (v2) & 16.0 & 101.1 & 17.8 & 612 & 106 \\
+PPO (mixed) & 13.6 & 98.5 & 15.7 & 615 & 119 \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\begin{table}[t]
+\centering
+\caption{Original Single-Ambulance Travel Time (1{,}200\,m Route)}
+\label{tab:orig_gc}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{llccc}
+\toprule
+\textbf{Base Control} & \textbf{Demand} & \textbf{No Priority (s)} & \textbf{Priority (s)} & \textbf{Others' $\Delta$ (s)} \\
+\midrule
+PPO (mixed) & Medium & 125 & 94 ($-32\pm8$) & $0.2\pm0.3$ \\
+PPO (mixed) & High & 151 & 106 ($-45\pm8$) & $0.5\pm0.7$ \\
+Fixed 15\,s & Medium & 128 & 98 ($-30\pm9$) & $0.6\pm0.3$ \\
+Fixed 15\,s & High & 159 & 110 ($-49\pm15$) & $1.1\pm0.7$ \\
+Max-pressure & Medium & 138 & 97 ($-41\pm15$) & $0.4\pm0.5$ \\
+Max-pressure & High & 154 & 103 ($-52\pm14$) & $0.6\pm0.9$ \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\subsection{Extended Multi-Seed Corridor \& Multi-Ambulance Benchmark}
+\begin{figure*}[t]
+    \centering
+    \includegraphics[width=\textwidth]{fig1_policy_comparison.pdf}
+    \caption{Extended five-seed corridor benchmark (mean $\pm$ std) across four demand profiles including \emph{incident\_blockage} and \emph{multi\_ambulance}: (a) average wait, (b) ambulance trip time, and (c) Jain's fairness index. All runs achieved 0 MMU faults.}
+    \label{fig:policy}
+\end{figure*}
+
+Fig.~\ref{fig:policy} extends evaluation to \emph{incident\_blockage}, \emph{multi\_ambulance}, and the multi-junction trained \emph{PPO~v3} checkpoint with 0 MMU faults across all runs. Under \emph{rush\_hour}, \emph{Max-Pressure + GC} reduces ambulance trip time from $151.2\pm0.4$\,s (\emph{Fixed-Time}) to $71.8\pm0.6$\,s (\textbf{$-52.5\%$}) with low wait ($6.74\pm0.18$\,s) and high fairness ($0.95\pm0.02$). \emph{PPO~v3 + GC} hits the 71.4\,s trip-time floor across every scenario, though with lower Jain's fairness ($0.77$--$0.86$) than \emph{Density-Fair + GC} ($0.99$) because the RL policy favors dominant axes aggressively.
+
+\subsection{Real SUMO~1.29 Emissions Evaluation}
+Table~\ref{tab:sumo} presents real SUMO~1.29 microscopic emissions results (5 seeds $\times$ 300\,s, \texttt{v3.sumocfg}). \emph{Max-Pressure} increases arrived throughput by \textbf{+20.2\%} ($94.0$ vs.\ $78.2$), drops average waiting time to $0.088$\,s, and cuts CO$_2$ by \textbf{$-8.9\%$} and NO$_x$ by \textbf{$-9.9\%$}. Raw TraCI phase switches without inserted yellow steps triggered SUMO emergency red-light braking warnings---providing empirical motivation for keeping our clearance interlock mandatory in deployment.
+
+\begin{table}[t]
+\centering
+\caption{Real SUMO~1.29 Multi-Junction Emissions (5 Seeds $\times$ 300\,s)}
 \label{tab:sumo}
 \resizebox{\columnwidth}{!}{%
 \begin{tabular}{lcccc}
@@ -109,20 +212,15 @@ Max-Pressure & $\mathbf{94.0 \pm 0.7}$ & $\mathbf{0.088 \pm 0.012}$ & $\mathbf{3
 }
 \end{table}
 
-\subsection{Safety-Stack Ablation \& Robustness}
+\subsection{Safety-Stack Ablation \& Camera-Noise Robustness}
 \begin{figure*}[t]
     \centering
     \includegraphics[width=0.95\textwidth]{fig3_uncertainty_and_ablation.pdf}
-    \caption{(a) Average wait under 0--50\% multiplicative queue-count noise with and without a 15\,s J1 camera dropout. (b) Safety-stack ablation under \emph{incident\_blockage}: disabling clearance cuts wait only by introducing 450 unsafe zero-clearance conflicting switches; disabling spillback increases downstream overflow ticks by 53.8\%.}
+    \caption{(a) Average wait under 0--50\% queue-count noise with and without a 15\,s J1 camera dropout. (b) Safety-stack ablation (\emph{incident\_blockage}, 5 seeds): disabling clearance yields 450 unsafe zero-clearance conflicting switches; disabling spillback raises overflow ticks by 53.8\%.}
     \label{fig:ablation}
 \end{figure*}
 
-As shown in Fig.~\ref{fig:ablation}(a), \emph{Density-Fair + GC} maintains stable wait times ($20.5$--$21.9$\,s) and zero MMU faults across 0--50\% queue-count noise and a 15\,s camera dropout on J1. Table~\ref{tab:ablation} and Fig.~\ref{fig:ablation}(b) quantify each safety layer's role:
-\begin{itemize}
-    \item Disabling \textbf{clearance interlock} artificially reduces wait ($20.37$\,s $\rightarrow$ $8.93$\,s) \emph{only by executing 450 unsafe direct conflicting switches} across 5 seeds---demonstrating why non-interlocked simulations overstate real-world gains.
-    \item Disabling \textbf{spillback gating} removes all 21 protective holds and drives downstream overflow ticks up by \textbf{+53.8\%} ($13 \rightarrow 20$).
-    \item Disabling \textbf{post-corridor recovery} slightly increases average wait ($20.37$\,s $\rightarrow$ $20.60$\,s).
-\end{itemize}
+Fig.~\ref{fig:ablation}(a) confirms stable wait times ($20.5$--$21.9$\,s) and zero MMU faults across 0--50\% count noise and a 15\,s camera dropout. Table~\ref{tab:ablation} and Fig.~\ref{fig:ablation}(b) isolate each safeguard: removing \textbf{clearance interlock} artificially cuts wait ($20.37\rightarrow8.93$\,s) \emph{only by executing 450 unsafe conflicting switches}; removing \textbf{spillback gating} drives downstream overflow ticks up \textbf{+53.8\%} ($13\rightarrow20$); and removing \textbf{post-corridor recovery} slightly raises average wait ($20.37\rightarrow20.60$\,s).
 
 \begin{table}[t]
 \centering
@@ -142,46 +240,58 @@ No Clearance (Unsafe) & $8.93 \pm 0.82$ & 450 & 11 & 17 \\
 }
 \end{table}
 
-\subsection{Clock-Skew False-Citation Prevention}
+\subsection{Clock-Skew False-Citation Prevention \& Audit Integrity}
 \begin{figure}[t]
     \centering
     \includegraphics[width=\columnwidth]{fig2_clock_skew_false_citations.pdf}
-    \caption{(a) False red-light citation rate across NTP skews ($\pm 0$ to $\pm 1000$\,ms, $n=2{,}000$ crossings). (b) Fraction of crossings conservatively abstained into human review.}
+    \caption{(a) False red-light citation rate vs.\ NTP skew ($\pm 0$--$1000$\,ms, $n=2{,}000$ crossings). (b) Boundary crossings abstained to human review.}
     \label{fig:skew}
 \end{figure}
 
-Fig.~\ref{fig:skew} demonstrates a core CPS result. Naive live-poll enforcement (treating \textsc{Yellow} and \textsc{All-Red} as citable) yields \textbf{37.17\%--40.74\% false citations}. Preserving \textsc{Yellow} eliminates errors at zero skew ($0.00\%$), but still produces \textbf{0.29\%, 0.91\%, 1.65\%, and 3.98\%} false citations as NTP drift widens from $\pm 100$ to $\pm 1000$\,ms. Our signed hash-chain skew guard achieves \textbf{0.00\% false citations at every tested skew level} by transparently abstaining 4.35\%--47.65\% of boundary-adjacent crossings into manual review.
-
-\subsection{Audit-Chain Tamper Detection, Scalability \& CV Profiling}
 \begin{figure}[t]
     \centering
     \includegraphics[width=\columnwidth]{fig4_audit_scalability.pdf}
-    \caption{(a) Linear append/sign and full verification latency for 100--5{,}000 chained transition entries. (b) Controller tick latency scaling from 4 to 32 junctions ($\sim$26.7\,$\mu$s/junction).}
+    \caption{(a) Hash-chained audit append/sign and full-verify latency (100--5{,}000 entries). (b) Controller tick scaling from 4 to 32 junctions.}
     \label{fig:scale}
 \end{figure}
+
+Fig.~\ref{fig:skew} quantifies enforcement fairness under NTP drift. Naive live polling generates \textbf{37.17--40.74\%} false citations. Preserving \textsc{Yellow} removes errors at zero skew ($0.00\%$), but still yields \textbf{0.29\%, 0.91\%, 1.65\%, and 3.98\%} false citations from $\pm 100$ to $\pm 1000$\,ms drift. Our signed audit-chain skew guard achieves \textbf{0.00\% false citations across all tested skews} by abstaining 4.35--47.65\% of boundary crossings into manual review.
+
+Across 120 single-field mutations (\texttt{ts\_ms}, \texttt{phase\_color}, \texttt{green\_approaches}, \texttt{prev\_hash}, \texttt{entry\_hash}, \texttt{sig}), chain verification detected \textbf{120/120 (100.0\%)} tampering attempts. Overhead is negligible (Fig.~\ref{fig:scale}): \textbf{14.4\,$\mu$s/entry} append/sign time (71.77\,ms for 5{,}000 transitions, 69.57\,ms full verify) and \textbf{0.853\,ms} mean tick time across 32 junctions ($\sim$26.7\,$\mu$s/junction). All automated checks pass: 21/21 Python integration tests, 8/8 dashboard Vitest tests, 6/6 evidence-bundle tamper checks, and 6/6 cross-service Track~B E2E checks.
+
+\subsection{License Plate Detection \& Real-Video CV Profiling}
+\begin{table}[t]
+\centering
+\caption{Original YOLO11s Plate Detection (13 Images, 21 Plates)}
+\label{tab:plate}
+\begin{tabular}{lc}
+\toprule
+\textbf{Metric} & \textbf{Value} \\
+\midrule
+Precision & 94.14\% \\
+Recall & 76.50\% \\
+mAP@50 & 80.57\% \\
+mAP@50--95 & 53.42\% \\
+\bottomrule
+\end{tabular}
+\end{table}
 
 \begin{figure}[t]
     \centering
     \includegraphics[width=\columnwidth]{fig5_cv_pipeline_profile.pdf}
-    \caption{Real-video CPU evaluation on 4K \texttt{traffic~(1).mp4}: (a) approach vehicle counts, (b) per-frame CPU inference latency on a consistent ms/frame scale.}
+    \caption{Real-video CPU evaluation on 4K \texttt{traffic~(1).mp4}: (a) approach counts, (b) consistent ms/frame inference latency.}
     \label{fig:cv}
 \end{figure}
 
-Across 120 single-field mutations targeting \texttt{ts\_ms}, \texttt{phase\_color}, \texttt{green\_approaches}, \texttt{prev\_hash}, \texttt{entry\_hash}, and \texttt{sig}, chain verification achieved \textbf{120/120 (100.0\%)} detection. Fig.~\ref{fig:scale} confirms negligible runtime overhead: \textbf{14.4\,$\mu$s/entry} append/sign time (71.77\,ms for 5{,}000 transitions, 69.57\,ms full verification) and \textbf{0.853\,ms} average tick latency across 32 junctions ($\sim$26.7\,$\mu$s/junction). Automated tests further confirm 21/21 Python integration checks, 8/8 dashboard tests, 6/6 evidence-bundle tamper checks, and 6/6 cross-service verification checks.
+Table~\ref{tab:plate} retains our YOLO11s validation results (13 images, 21 plates: 94.14\% precision, 76.50\% recall, 80.57\% mAP@50, 53.42\% mAP@50--95). Profiling the full closed-loop CV pipeline on 4K Mumbai footage (\texttt{traffic~(1).mp4}, Fig.~\ref{fig:cv}) yielded \textbf{149.8\,ms/frame (6.68\,FPS CPU)} for YOLOv8+ByteTrack demand counting and \textbf{260.8\,ms/frame (3.84\,FPS CPU)} for 3-model violation+EasyOCR detection. On a visually audited 6-frame pilot check (foreground/midground visible vehicles), YOLOv8 achieved $\mathrm{MAE}=2.83$, $\mathrm{RMSE}=3.72$, tending to overcount distant background vehicles at $\mathrm{conf}=0.25$ (e.g., frame~300: 18 predicted vs.\ 10 foreground visible).
 
-On real 4K footage (\texttt{traffic~(1).mp4}, Fig.~\ref{fig:cv}), YOLOv8+ByteTrack demand estimation ran at \textbf{149.8\,ms/frame (6.68\,FPS)} on CPU, while the full 3-model violation+EasyOCR pipeline ran at \textbf{260.8\,ms/frame (3.84\,FPS)}. In a small visually audited pilot check ($n=6$ frames, foreground/midground visible vehicles), YOLOv8 achieved $\mathrm{MAE}=2.83$, $\mathrm{RMSE}=3.72$, tending to overcount distant background vehicles in dense urban scenes (e.g., frame~300: 18 predicted vs.\ 10 foreground visible).
+\section{Discussion and Limitations}
+Two overarching findings emerge. First, explicit time-based Green Corridor priority consistently eliminates most ambulance delay (24--52.5\%) regardless of base controller, while well-tuned classical \emph{Max-Pressure} matches or surpasses local PPO on waiting time, throughput (+20.2\%), and CO$_2$ ($-8.9\%$), echoing benchmark evidence~\cite{ault2021resco}. Second, the safety and evidentiary layers matter operationally: omitting clearance inflates simulated speed only through 450 unsafe switches, and ignoring NTP drift turns safe \textsc{Yellow} windows into false citations.
 
-\section{Limitations \& Future Work}
-To ensure scientific transparency, we note four current limitations:
-\begin{enumerate}
-    \item \textbf{CV/ANPR sample size:} The visual count check covers a 6-frame pilot on one corridor video; a full journal camera-ready submission should evaluate 50--100 manually annotated clips/plates to report precision, recall, F1, exact-match plate accuracy, and character error rate (CER) using \texttt{evaluate\_cv\_anpr.py --ground-truth}.
-    \item \textbf{Real-city network calibration:} SUMO~1.29 evaluations ran on the synthetic 4-junction \texttt{v3.sumocfg} grid. Importing an OpenStreetMap corridor with heterogeneous traffic classes (two-wheelers, auto-rickshaws, buses) and adding full yellow-clearance phases to the TraCI wrapper is planned next.
-    \item \textbf{Persistence & hardware interface:} Signal audit logs and dispatch revocation lists currently reside in memory with bounded rotation; production deployment requires persistent storage (e.g., Redis/PostgreSQL) and an NTCIP/MQTT controller adapter.
-    \item \textbf{Algorithmic extension:} Coupling our safety shield with a learned Constrained Multi-Agent RL (CMDP) policy could improve \emph{PPO v3} fairness under heavy preemption without sacrificing emergency travel time.
-\end{enumerate}
+Key limitations remain: (i) simulations use synthetic grids rather than an OpenStreetMap-calibrated city corridor with heterogeneous vehicles (two-wheelers, auto-rickshaws, buses); (ii) the TraCI emissions script did not yet insert explicit yellow transition phases; (iii) PPO~(mixed) reflects a single training run and \emph{PPO~v3} trades fairness for speed under heavy preemption; (iv) the plate-detection (13 images) and CV count-pilot (6 frames) sets are too small to claim general field accuracy, and OCR character error rate (CER) requires a 50--100 sample labeled benchmark via \texttt{evaluate\_cv\_anpr.py --ground-truth}; and (v) audit logs and revocation lists currently rotate in memory rather than persistent Redis/PostgreSQL storage backed by real NTCIP/MQTT hardware.
 
 \section{Conclusion}
-We presented an end-to-end, fail-safe cyber-physical framework unifying camera demand estimation, adaptive/RL signal control, multi-ambulance green-corridor preemption, and non-repudiable signal-aware enforcement. Multi-seed corridor benchmarks, real SUMO~1.29 emissions simulations, safety ablations, NTP clock-skew studies, cryptographic tamper tests, and real-video profiling demonstrate that rigorous clearance interlocks, spillback gating, and skew-aware hash-chained evidence logs can eliminate both unsafe conflicting transitions and boundary-induced false citations with sub-millisecond control overhead.
+We presented an integrated, fail-safe ITMS uniting adaptive/RL signal control, multi-ambulance Green Corridor preemption, camera-derived queue estimation, and non-repudiable signal-aware enforcement. Retaining our honest 2$\times$2 result that local PPO matches rather than beats max-pressure, we demonstrated strong ambulance delay reductions (24--52.5\%), +20.2\% SUMO throughput and $-8.9\%$ CO$_2$ gains under max-pressure, 0 unsafe direct switches and 35\% fewer downstream overflows from the safety interlock stack, 0.00\% false citations across $\pm 1000$\,ms NTP skew, and 100\% (120/120) tamper detection at 14.4\,$\mu$s/entry. Future work focuses on OpenStreetMap corridor calibration with yellow-interlocked SUMO phases, 50--100 labeled ANPR/OCR clips, persistent audit storage, and constrained multi-agent RL combining safety with cross-street equity.
 
 \bibliographystyle{IEEEtran}
 \bibliography{references}
