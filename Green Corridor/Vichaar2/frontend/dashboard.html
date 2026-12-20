@@ -840,6 +840,9 @@ async function getCorridorSignalActions(ambulances, dtSeconds, startTrip = false
         const dispatchToken = sessionStorage.getItem("gc_dispatch_token");
         const headers = { "Content-Type": "application/json" };
         if (dispatchToken) headers["Authorization"] = `Bearer ${dispatchToken}`;
+        const reqNonce = (window.crypto && crypto.randomUUID)
+            ? crypto.randomUUID()
+            : `${Date.now()}-${Math.random().toString(16).slice(2)}`;
         const res = await fetch("http://127.0.0.1:5000/get-corridor-signals", {
             method:  "POST",
             credentials: "include",
@@ -850,6 +853,8 @@ async function getCorridorSignalActions(ambulances, dtSeconds, startTrip = false
                 start_trip: startTrip,
                 dt_s: dtSeconds,
                 policy_mode: activePolicyMode,
+                request_nonce: reqNonce,
+                request_ts: Date.now() / 1000,
                 junctions,
             }),
         });

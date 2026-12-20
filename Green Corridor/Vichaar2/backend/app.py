@@ -56,11 +56,16 @@ del _RAW_DRIVER_PASSWORD
 DISPATCH_SECRET = (os.environ.get("DISPATCH_SECRET") or secrets.token_hex(32)).encode("utf-8")
 DISPATCH_TOKEN_TTL_S = int(os.environ.get("DISPATCH_TOKEN_TTL_S", "900"))
 DISPATCH_AUTH_REQUIRED = os.environ.get("FLASK_ENV") == "production" or os.environ.get("DISPATCH_AUTH_REQUIRED", "0").strip().lower() in ("1", "true", "yes")
+REQUIRE_DISPATCH_NONCE = os.environ.get("FLASK_ENV") == "production" or os.environ.get("REQUIRE_DISPATCH_NONCE", "0").strip().lower() in ("1", "true", "yes")
 DISPATCH_COOKIE = "gc_dispatch_session"
 REVOKED_DISPATCH_TOKENS = set()
 REPLAY_WINDOW_S = int(os.environ.get("REPLAY_WINDOW_S", "60"))
 REPLAY_CACHE_MAX = int(os.environ.get("REPLAY_CACHE_MAX", "10000"))
-REPLAY_CACHE = {}  # nonce -> seen_at_epoch_s (bounded FIFO/expiry)
+# Bounded in-memory replay cache: nonce -> seen_at_epoch_s.
+# Eviction: expired entries (> REPLAY_WINDOW_S old) are pruned before each check;
+# if still at REPLAY_CACHE_MAX, the oldest inserted key (FIFO) is evicted.
+# Limitation: in-memory only — lost on process restart (mitigated by REPLAY_WINDOW_S).
+REPLAY_CACHE = {}
 
 
 def _verify_driver_password(candidate):
@@ -231,6 +236,8 @@ _restore_signal_audit_logs()
 def _reinit_signal_audit_store(db_path, max_entries=None, checkpoint_path=None):
     """Switch active persistent audit store (used by isolated tests and restarts)."""
     global SIGNAL_AUDIT_DB_PATH, SIGNAL_AUDIT_CHECKPOINT_PATH, SIGNAL_AUDIT_STORE
+    if "SIGNAL_AUDIT_STORE" in globals() and hasattr(SIGNAL_AUDIT_STORE, "close"):
+        SIGNAL_AUDIT_STORE.close()
     SIGNAL_AUDIT_DB_PATH = db_path
     SIGNAL_AUDIT_CHECKPOINT_PATH = checkpoint_path
     _VERIFIED_CHAIN_CACHE.clear()
@@ -244,11 +251,26 @@ def _reinit_signal_audit_store(db_path, max_entries=None, checkpoint_path=None):
     return SIGNAL_AUDIT_STORE
 
 
-_VERIFIED_CHAIN_CACHE = {}  # (db_path, junction_id) -> (file_sig, result_dict)
+# Cache of verified persistent SQLite chains:
+#   (db_path, junction_id) -> (file_sig, verified_at_monotonic_s, result_dict)
+# What invalidates the cache:
+#   1. Any in-process append_signal_audit() or _reinit_signal_audit_store().
+#   2. Any change in (st_size, st_mtime_ns) of db, db-wal, or checkpoint_path
+#      (catches out-of-process SQLite writes, row deletions, DB snapshot swaps).
+#   3. Any mismatch in head_hash against in-memory SIGNAL_AUDIT_LOGS.
+#   4. Expiry after VERIFY_CACHE_TTL_S (5.0 s) as defense-in-depth against
+#      out-of-process same-size overwrites on coarse-timestamp filesystems.
+# Direct verify_signal_chain() calls default to use_cache=False (always full walk).
+VERIFY_CACHE_TTL_S = float(os.environ.get("VERIFY_CACHE_TTL_S", "5.0"))
+_VERIFIED_CHAIN_CACHE = {}
 
 
 def _audit_files_sig(db_path, checkpoint_path=None):
-    """Lightweight stat signature for DB + WAL + optional external checkpoint."""
+    """
+    Lightweight cross-process invalidation signature:
+    - stat (st_size, st_mtime_ns) of db, db-wal, and optional external checkpoint
+    - SQLite `PRAGMA data_version` + meta summary (detects same-size WAL UPDATEs immediately)
+    """
     paths = [db_path, f"{db_path}-wal"]
     if checkpoint_path:
         paths.append(checkpoint_path)
@@ -259,6 +281,8 @@ def _audit_files_sig(db_path, checkpoint_path=None):
             out.append((p, st.st_size, st.st_mtime_ns))
         except OSError:
             out.append((p, None, None))
+    if "SIGNAL_AUDIT_STORE" in globals() and hasattr(SIGNAL_AUDIT_STORE, "read_change_token"):
+        out.append(("sqlite_token", SIGNAL_AUDIT_STORE.read_change_token()))
     return tuple(out)
 
 
@@ -407,9 +431,9 @@ def _get_chain_for_read(junction_id, audit_store=None):
     cur_sig = _audit_files_sig(SIGNAL_AUDIT_STORE.db_path, SIGNAL_AUDIT_STORE.checkpoint_path)
     cached = _VERIFIED_CHAIN_CACHE.get(cache_key)
     mem = SIGNAL_AUDIT_LOGS.get(j_key)
-    if cached is not None and cached[0] == cur_sig and mem is not None:
+    if cached is not None and cached[0] == cur_sig and (time.monotonic() - cached[1]) <= VERIFY_CACHE_TTL_S and mem is not None:
         # Ensure in-memory copy was not tampered with directly since verification
-        if mem.get("entries") and mem["entries"][-1].get("entry_hash") == cached[1].get("head_hash"):
+        if mem.get("entries") and mem["entries"][-1].get("entry_hash") == cached[2].get("head_hash"):
             return mem, None
     # Full reload from SQLite whenever file stat changed or cache missed
     persisted, err = SIGNAL_AUDIT_STORE.load_junction(j_key)
@@ -423,6 +447,11 @@ def _get_chain_for_read(junction_id, audit_store=None):
         and mem.get("entries") != persisted.get("entries")
     ):
         _VERIFIED_CHAIN_CACHE.pop(cache_key, None)
+        # If SQLite itself changed since last verified sig, ALWAYS verify `persisted`
+        # so an out-of-process DB tamper can never be masked by an older valid `mem` copy.
+        if cached is not None and cached[0] != cur_sig:
+            SIGNAL_AUDIT_LOGS[j_key] = persisted
+            return persisted, None
         return mem, None
     if persisted is not None:
         SIGNAL_AUDIT_LOGS[j_key] = persisted
@@ -438,10 +467,10 @@ def verify_signal_chain(junction_id, audit_store=None, use_cache=False):
         cur_sig = _audit_files_sig(SIGNAL_AUDIT_STORE.db_path, SIGNAL_AUDIT_STORE.checkpoint_path)
         cached = _VERIFIED_CHAIN_CACHE.get(cache_key)
         mem = SIGNAL_AUDIT_LOGS.get(j_key)
-        if cached is not None and cached[0] == cur_sig and cached[1].get("chain_valid"):
-            if mem is not None and mem.get("entries") and mem["entries"][-1].get("entry_hash") == cached[1].get("head_hash"):
-                # Fast path: DB/WAL/checkpoint files unchanged and memory intact since last full verification.
-                return dict(cached[1])
+        if cached is not None and cached[0] == cur_sig and (time.monotonic() - cached[1]) <= VERIFY_CACHE_TTL_S and cached[2].get("chain_valid"):
+            if mem is not None and mem.get("entries") and mem["entries"][-1].get("entry_hash") == cached[2].get("head_hash"):
+                # Fast path: DB/WAL/checkpoint files unchanged, TTL unexpired, memory intact.
+                return dict(cached[2])
     chain, storage_err = _get_chain_for_read(j_key, audit_store=audit_store)
     if storage_err:
         return {
@@ -596,7 +625,7 @@ def verify_signal_chain(junction_id, audit_store=None, use_cache=False):
     if audit_store is None and not SIGNAL_AUDIT_STORE.corrupt:
         cache_key = (SIGNAL_AUDIT_STORE.db_path, j_key)
         cur_sig = _audit_files_sig(SIGNAL_AUDIT_STORE.db_path, SIGNAL_AUDIT_STORE.checkpoint_path)
-        _VERIFIED_CHAIN_CACHE[cache_key] = (cur_sig, dict(result))
+        _VERIFIED_CHAIN_CACHE[cache_key] = (cur_sig, time.monotonic(), dict(result))
     return result
 
 
@@ -1801,19 +1830,29 @@ def get_route():
 
 def _check_replay_nonce(data):
     """
-    Minimal bounded replay protection when caller includes `request_nonce` (JSON)
-    or `X-Request-Nonce` header (and optional `request_ts` epoch seconds).
-    Returns error response tuple or None if accepted.
+    Minimal bounded replay protection.
+    - When REQUIRE_DISPATCH_NONCE is True (default True in FLASK_ENV=production),
+      both `request_nonce` (JSON or X-Request-Nonce header) and `request_ts`
+      (epoch seconds within +-REPLAY_WINDOW_S) are mandatory (missing -> 400).
+    - In dev mode (REQUIRE_DISPATCH_NONCE=False), nonce/ts are optional for
+      backward compatibility, but whenever supplied they are strictly validated.
     """
     nonce = (data.get("request_nonce") if isinstance(data, dict) else None) or request.headers.get("X-Request-Nonce")
+    req_ts = data.get("request_ts") if isinstance(data, dict) else None
     if not nonce:
+        if REQUIRE_DISPATCH_NONCE:
+            _record_safety_event("REPLAY_REJECTED", "network", "Missing required request_nonce")
+            return jsonify(error="request_nonce is required for emergency preemption"), 400
         return None
     nonce = str(nonce).strip()
     if not nonce or len(nonce) > 128:
         return jsonify(error="Invalid request_nonce"), 400
     now = time.time()
-    req_ts = data.get("request_ts") if isinstance(data, dict) else None
-    if req_ts is not None:
+    if req_ts is None:
+        if REQUIRE_DISPATCH_NONCE:
+            _record_safety_event("REPLAY_REJECTED", "network", "Missing required request_ts")
+            return jsonify(error="request_ts is required for emergency preemption"), 400
+    else:
         try:
             req_ts_f = float(req_ts)
         except (TypeError, ValueError):

@@ -862,5 +862,127 @@ class TestAuditSecurityPhase3(unittest.TestCase):
         self.assertEqual(q_entries.count("AMB-1"), 1)
 
 
+class TestPhase3dCacheAndReplay(unittest.TestCase):
+    """Phase 3d: cache invalidation under out-of-process tampering and strict replay tests."""
+
+    def setUp(self):
+        self.orig_db = app.SIGNAL_AUDIT_DB_PATH
+        self.orig_cp = app.SIGNAL_AUDIT_CHECKPOINT_PATH
+        self.client = app.app.test_client()
+
+    def tearDown(self):
+        app.SIGNAL_AUDIT_LOGS.clear()
+        app._VERIFIED_CHAIN_CACHE.clear()
+        app._reinit_signal_audit_store(self.orig_db, checkpoint_path=self.orig_cp)
+
+    def _populate_and_warm(self, db_path, jid="12", n=6, checkpoint_path=None):
+        app._reinit_signal_audit_store(db_path, max_entries=5000, checkpoint_path=checkpoint_path)
+        for i in range(n):
+            color = "GREEN" if i % 2 == 0 else "ALL_RED"
+            greens = ["N", "S"] if color == "GREEN" else []
+            app.append_signal_audit(jid, color, greens, [], "DENSITY_FAIR", True, ts_ms=1000 + i * 1000)
+        lk = app.lookup_signal_at_time(jid, 1500, approach="N", skew_ms=100)
+        self.assertEqual(lk["verification_status"], "VERIFIED")
+        # Confirm cache is populated
+        self.assertIn((os.path.abspath(db_path), jid), app._VERIFIED_CHAIN_CACHE)
+
+    def test_cache_invalidates_on_tail_delete(self):
+        import sqlite3
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = os.path.join(tmp, "c_tail.db")
+            self._populate_and_warm(db_path, "12", n=6)
+            conn = sqlite3.connect(db_path)
+            conn.execute("DELETE FROM signal_audit_entries WHERE junction_id='12' AND seq >= 4")
+            conn.commit()
+            conn.close()
+            lk = app.lookup_signal_at_time("12", 1500, approach="N", skew_ms=100)
+            self.assertEqual(lk["verification_status"], "INVALID")
+            self.assertEqual(lk["signal_state"], "UNKNOWN")
+
+    def test_cache_invalidates_on_row_edit_meta_edit_and_rollback(self):
+        import shutil, sqlite3
+        with tempfile.TemporaryDirectory() as tmp:
+            # 1) Direct row phase_color edit after cache warm
+            db1 = os.path.join(tmp, "c_edit.db")
+            self._populate_and_warm(db1, "12", n=6)
+            conn = sqlite3.connect(db1)
+            conn.execute("DROP TRIGGER trg_signal_audit_no_update")
+            conn.execute("UPDATE signal_audit_entries SET phase_color='ALL_RED' WHERE junction_id='12' AND seq=2")
+            conn.commit()
+            conn.close()
+            lk1 = app.lookup_signal_at_time("12", 1500, approach="N", skew_ms=100)
+            self.assertEqual(lk1["verification_status"], "INVALID")
+            self.assertEqual(lk1["signal_state"], "UNKNOWN")
+
+            # 2) Direct meta.next_seq edit after cache warm
+            db2 = os.path.join(tmp, "c_meta.db")
+            self._populate_and_warm(db2, "12", n=6)
+            conn = sqlite3.connect(db2)
+            conn.execute("UPDATE signal_audit_meta SET next_seq=99 WHERE junction_id='12'")
+            conn.commit()
+            conn.close()
+            lk2 = app.lookup_signal_at_time("12", 1500, approach="N", skew_ms=100)
+            self.assertEqual(lk2["verification_status"], "INVALID")
+            self.assertEqual(lk2["signal_state"], "UNKNOWN")
+
+            # 3) DB snapshot rollback with external checkpoint after cache warm
+            db3 = os.path.join(tmp, "c_rb.db")
+            bak = os.path.join(tmp, "c_rb_old.db")
+            cp3 = os.path.join(tmp, "cp3.json")
+            app._reinit_signal_audit_store(db3, max_entries=5000, checkpoint_path=cp3)
+            app.append_signal_audit("12", "GREEN", ["N"], [], "DENSITY_FAIR", True, ts_ms=1000)
+            app.append_signal_audit("12", "ALL_RED", [], [], "DENSITY_FAIR", True, ts_ms=2000)
+            shutil.copy2(db3, bak)
+            app.append_signal_audit("12", "GREEN", ["E"], [], "DENSITY_FAIR", True, ts_ms=3000)
+            app.append_signal_audit("12", "ALL_RED", [], [], "DENSITY_FAIR", True, ts_ms=4000)
+            # Warm cache at head seq=3
+            self.assertEqual(app.lookup_signal_at_time("12", 1500, approach="N", skew_ms=100)["verification_status"], "VERIFIED")
+            for suf in ("-wal", "-shm"):
+                if os.path.exists(db3 + suf):
+                    os.remove(db3 + suf)
+            shutil.copy2(bak, db3)
+            lk3 = app.lookup_signal_at_time("12", 1500, approach="N", skew_ms=100)
+            self.assertEqual(lk3["verification_status"], "INVALID")
+            self.assertIn("rollback", lk3["reason"])
+
+    def test_cache_updates_on_legitimate_append(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = os.path.join(tmp, "c_append.db")
+            self._populate_and_warm(db_path, "12", n=4)
+            # Append a new GREEN entry at ts=5000 and look it up immediately
+            app.append_signal_audit("12", "GREEN", ["N", "S"], [], "DENSITY_FAIR", True, ts_ms=5000)
+            lk = app.lookup_signal_at_time("12", 5500, approach="N", skew_ms=100)
+            self.assertEqual(lk["verification_status"], "VERIFIED")
+            self.assertEqual(lk["signal_state"], "GREEN")
+            self.assertEqual(lk["proof"]["seq"], 4)
+
+    def test_strict_replay_nonce_and_ts_enforcement(self):
+        import time
+        app.REVOKED_DISPATCH_TOKENS.clear()
+        app.REPLAY_CACHE.clear()
+        login = self.client.post("/auth/driver-login", json={"driver_id": "driver1", "password": "1234"})
+        token = login.get_json()["dispatch_token"]
+        anon = app.app.test_client()
+        now_ts = time.time()
+        base = {
+            "junctions": [{"id": 0, "lat": 0, "lng": 0}],
+            "amb_active": True, "amb_lat": 0, "amb_lng": 0,
+            "route_coordinates": [[0, 0], [0.001, 0]], "speed_mps": 10,
+        }
+        headers = {"Authorization": f"Bearer {token}"}
+        with patch.object(app, "DISPATCH_AUTH_REQUIRED", True), patch.object(app, "REQUIRE_DISPATCH_NONCE", True):
+            # Missing nonce -> 400
+            self.assertEqual(anon.post("/get-corridor-signals", json=base, headers=headers).status_code, 400)
+            # Nonce present, missing ts -> 400
+            self.assertEqual(anon.post("/get-corridor-signals", json=dict(base, request_nonce="p3d-no-ts"), headers=headers).status_code, 400)
+            # Stale ts -> 409
+            self.assertEqual(anon.post("/get-corridor-signals", json=dict(base, request_nonce="p3d-stale", request_ts=now_ts - app.REPLAY_WINDOW_S - 5), headers=headers).status_code, 409)
+            # Valid nonced request -> accepted once (200)
+            good = dict(base, request_nonce="p3d-once", request_ts=now_ts)
+            self.assertEqual(anon.post("/get-corridor-signals", json=good, headers=headers).status_code, 200)
+            # Reused nonce -> rejected (409)
+            self.assertEqual(anon.post("/get-corridor-signals", json=good, headers=headers).status_code, 409)
+
+
 if __name__ == "__main__":
     unittest.main()

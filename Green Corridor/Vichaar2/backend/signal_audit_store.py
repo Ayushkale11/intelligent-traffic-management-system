@@ -107,51 +107,6 @@ class SQLiteSignalAuditStore:
                 if conn is not None:
                     conn.close()
 
-    def _write_external_checkpoint(self, junction_id, seq, entry_hash, next_seq, anchor_seq, anchor_hash):
-        """Atomically persist a signed external checkpoint JSON outside SQLite."""
-        data = {}
-        if os.path.exists(self.checkpoint_path):
-            try:
-                with open(self.checkpoint_path, "r", encoding="utf-8") as f:
-                    loaded = json.load(f)
-                if isinstance(loaded, dict):
-                    data = loaded
-            except (OSError, ValueError):
-                data = {}
-        sig = (
-            self._sign_meta_fn(str(junction_id), int(next_seq), int(anchor_seq), str(anchor_hash), str(entry_hash))
-            if self._sign_meta_fn is not None
-            else None
-        )
-        data[str(junction_id)] = {
-            "junction_id": str(junction_id),
-            "seq": int(seq),
-            "entry_hash": str(entry_hash),
-            "next_seq": int(next_seq),
-            "anchor_seq": int(anchor_seq),
-            "anchor_hash": str(anchor_hash),
-            "sig": sig,
-        }
-        tmp_path = self.checkpoint_path + ".tmp"
-        with open(tmp_path, "w", encoding="utf-8") as f:
-            json.dump(data, f, sort_keys=True, indent=2)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp_path, self.checkpoint_path)
-
-    def read_external_checkpoint(self, junction_id):
-        """Return signed external checkpoint dict for `junction_id`, or None if absent."""
-        if not self.checkpoint_path or not os.path.exists(self.checkpoint_path):
-            return None
-        try:
-            with open(self.checkpoint_path, "r", encoding="utf-8") as f:
-                data = json.load(f)
-            if not isinstance(data, dict):
-                return {"_corrupt": True}
-            return data.get(str(junction_id))
-        except (OSError, ValueError):
-            return {"_corrupt": True}
-
     @staticmethod
     def _row_to_entry(row):
         return {
@@ -234,51 +189,6 @@ class SQLiteSignalAuditStore:
                 if conn is not None:
                     conn.close()
 
-    def _write_external_checkpoint(self, junction_id, seq, entry_hash, next_seq, anchor_seq, anchor_hash):
-        """Atomically persist a signed external checkpoint JSON outside SQLite."""
-        data = {}
-        if os.path.exists(self.checkpoint_path):
-            try:
-                with open(self.checkpoint_path, "r", encoding="utf-8") as f:
-                    loaded = json.load(f)
-                if isinstance(loaded, dict):
-                    data = loaded
-            except (OSError, ValueError):
-                data = {}
-        sig = (
-            self._sign_meta_fn(str(junction_id), int(next_seq), int(anchor_seq), str(anchor_hash), str(entry_hash))
-            if self._sign_meta_fn is not None
-            else None
-        )
-        data[str(junction_id)] = {
-            "junction_id": str(junction_id),
-            "seq": int(seq),
-            "entry_hash": str(entry_hash),
-            "next_seq": int(next_seq),
-            "anchor_seq": int(anchor_seq),
-            "anchor_hash": str(anchor_hash),
-            "sig": sig,
-        }
-        tmp_path = self.checkpoint_path + ".tmp"
-        with open(tmp_path, "w", encoding="utf-8") as f:
-            json.dump(data, f, sort_keys=True, indent=2)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp_path, self.checkpoint_path)
-
-    def read_external_checkpoint(self, junction_id):
-        """Return signed external checkpoint dict for `junction_id`, or None if absent."""
-        if not self.checkpoint_path or not os.path.exists(self.checkpoint_path):
-            return None
-        try:
-            with open(self.checkpoint_path, "r", encoding="utf-8") as f:
-                data = json.load(f)
-            if not isinstance(data, dict):
-                return {"_corrupt": True}
-            return data.get(str(junction_id))
-        except (OSError, ValueError):
-            return {"_corrupt": True}
-
     def load_junction(self, junction_id):
         """Load one junction chain directly from SQLite (detecting external tampering/missing rows)."""
         with self._lock:
@@ -326,51 +236,6 @@ class SQLiteSignalAuditStore:
             finally:
                 if conn is not None:
                     conn.close()
-
-    def _write_external_checkpoint(self, junction_id, seq, entry_hash, next_seq, anchor_seq, anchor_hash):
-        """Atomically persist a signed external checkpoint JSON outside SQLite."""
-        data = {}
-        if os.path.exists(self.checkpoint_path):
-            try:
-                with open(self.checkpoint_path, "r", encoding="utf-8") as f:
-                    loaded = json.load(f)
-                if isinstance(loaded, dict):
-                    data = loaded
-            except (OSError, ValueError):
-                data = {}
-        sig = (
-            self._sign_meta_fn(str(junction_id), int(next_seq), int(anchor_seq), str(anchor_hash), str(entry_hash))
-            if self._sign_meta_fn is not None
-            else None
-        )
-        data[str(junction_id)] = {
-            "junction_id": str(junction_id),
-            "seq": int(seq),
-            "entry_hash": str(entry_hash),
-            "next_seq": int(next_seq),
-            "anchor_seq": int(anchor_seq),
-            "anchor_hash": str(anchor_hash),
-            "sig": sig,
-        }
-        tmp_path = self.checkpoint_path + ".tmp"
-        with open(tmp_path, "w", encoding="utf-8") as f:
-            json.dump(data, f, sort_keys=True, indent=2)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp_path, self.checkpoint_path)
-
-    def read_external_checkpoint(self, junction_id):
-        """Return signed external checkpoint dict for `junction_id`, or None if absent."""
-        if not self.checkpoint_path or not os.path.exists(self.checkpoint_path):
-            return None
-        try:
-            with open(self.checkpoint_path, "r", encoding="utf-8") as f:
-                data = json.load(f)
-            if not isinstance(data, dict):
-                return {"_corrupt": True}
-            return data.get(str(junction_id))
-        except (OSError, ValueError):
-            return {"_corrupt": True}
 
     def append_atomic(self, junction_id, state_sig, build_entry_fn, max_entries=None):
         """
@@ -534,6 +399,32 @@ class SQLiteSignalAuditStore:
             f.flush()
             os.fsync(f.fileno())
         os.replace(tmp_path, self.checkpoint_path)
+
+    def read_change_token(self):
+        """
+        Zero-open-handle out-of-process change detector:
+        hashes the 100-byte SQLite header (incl. file change counter) and
+        head/tail of the WAL file (new frames appended on every commit, even
+        same-size UPDATEs). Closes all file handles before returning so Windows
+        temp/snapshot cleanup is never blocked.
+        """
+        import hashlib
+        h = hashlib.sha256()
+        for path, read_tail in ((self.db_path, False), (f"{self.db_path}-wal", True)):
+            try:
+                st = os.stat(path)
+                h.update(f"{path}:{st.st_size}:{st.st_mtime_ns}|".encode("utf-8"))
+                with open(path, "rb") as f:
+                    h.update(f.read(128))
+                    if read_tail and st.st_size > 128:
+                        f.seek(max(0, st.st_size - 4096))
+                        h.update(f.read(4096))
+            except OSError:
+                h.update(f"{path}:missing|".encode("utf-8"))
+        return h.hexdigest()
+
+    def close(self):
+        return None
 
     def read_external_checkpoint(self, junction_id):
         """Return signed external checkpoint dict for `junction_id`, or None if absent."""
