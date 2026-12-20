@@ -1,0 +1,584 @@
+{
+  "phase_traces_j1_0_60s": {
+    "fixed_time": [
+      [
+        "G0",
+        29
+      ],
+      [
+        "YELLOW",
+        3
+      ],
+      [
+        "ALL_RED",
+        2
+      ],
+      [
+        "G1",
+        26
+      ]
+    ],
+    "actuated": [
+      [
+        "G0",
+        9
+      ],
+      [
+        "YELLOW",
+        3
+      ],
+      [
+        "ALL_RED",
+        2
+      ],
+      [
+        "G1",
+        10
+      ],
+      [
+        "YELLOW",
+        3
+      ],
+      [
+        "ALL_RED",
+        2
+      ],
+      [
+        "G0",
+        30
+      ],
+      [
+        "YELLOW",
+        1
+      ]
+    ],
+    "max_pressure": [
+      [
+        "G0",
+        38
+      ],
+      [
+        "YELLOW",
+        3
+      ],
+      [
+        "ALL_RED",
+        2
+      ],
+      [
+        "G1",
+        10
+      ],
+      [
+        "YELLOW",
+        3
+      ],
+      [
+        "ALL_RED",
+        2
+      ],
+      [
+        "G0",
+        2
+      ]
+    ]
+  },
+  "summaries": {
+    "300s": {
+      "fixed_time": {
+        "throughput_arrived": {
+          "mean": 79.8,
+          "sd": 2.1679
+        },
+        "unfinished_vehicles": {
+          "mean": 68.2,
+          "sd": 2.1679
+        },
+        "avg_wait_per_veh_s": {
+          "mean": 2.0356,
+          "sd": 0.0821
+        },
+        "mean_trip_duration_s": {
+          "mean": 120.1816,
+          "sd": 1.2601
+        },
+        "mean_time_loss_s": {
+          "mean": 33.5294,
+          "sd": 0.9966
+        },
+        "co2_g": {
+          "mean": 33111.104,
+          "sd": 254.6011
+        },
+        "nox_g": {
+          "mean": 11.7105,
+          "sd": 0.1038
+        },
+        "fuel_g": {
+          "mean": 10734.212,
+          "sd": 82.5385
+        },
+        "phase_transitions": {
+          "mean": 32.0,
+          "sd": 0.0
+        }
+      },
+      "actuated": {
+        "throughput_arrived": {
+          "mean": 81.6,
+          "sd": 3.7815
+        },
+        "unfinished_vehicles": {
+          "mean": 66.4,
+          "sd": 3.7815
+        },
+        "avg_wait_per_veh_s": {
+          "mean": 2.0916,
+          "sd": 0.137
+        },
+        "mean_trip_duration_s": {
+          "mean": 121.2098,
+          "sd": 3.2396
+        },
+        "mean_time_loss_s": {
+          "mean": 34.4104,
+          "sd": 2.0987
+        },
+        "co2_g": {
+          "mean": 33306.678,
+          "sd": 207.2809
+        },
+        "nox_g": {
+          "mean": 11.7798,
+          "sd": 0.069
+        },
+        "fuel_g": {
+          "mean": 10797.612,
+          "sd": 67.1976
+        },
+        "phase_transitions": {
+          "mean": 47.4,
+          "sd": 0.8944
+        }
+      },
+      "max_pressure": {
+        "throughput_arrived": {
+          "mean": 91.4,
+          "sd": 1.5166
+        },
+        "unfinished_vehicles": {
+          "mean": 56.6,
+          "sd": 1.5166
+        },
+        "avg_wait_per_veh_s": {
+          "mean": 0.3978,
+          "sd": 0.0393
+        },
+        "mean_trip_duration_s": {
+          "mean": 110.214,
+          "sd": 1.2318
+        },
+        "mean_time_loss_s": {
+          "mean": 21.599,
+          "sd": 0.4773
+        },
+        "co2_g": {
+          "mean": 31221.73,
+          "sd": 188.5134
+        },
+        "nox_g": {
+          "mean": 10.9721,
+          "sd": 0.064
+        },
+        "fuel_g": {
+          "mean": 10121.684,
+          "sd": 61.1118
+        },
+        "phase_transitions": {
+          "mean": 56.0,
+          "sd": 0.7071
+        }
+      }
+    },
+    "900s": {
+      "fixed_time": {
+        "throughput_arrived": {
+          "mean": 297.0,
+          "sd": 0.0
+        },
+        "unfinished_vehicles": {
+          "mean": 0.0,
+          "sd": 0.0
+        },
+        "avg_wait_per_veh_s": {
+          "mean": 2.0624,
+          "sd": 0.0651
+        },
+        "mean_trip_duration_s": {
+          "mean": 139.7178,
+          "sd": 0.9869
+        },
+        "mean_time_loss_s": {
+          "mean": 42.5158,
+          "sd": 0.7958
+        },
+        "co2_g": {
+          "mean": 91684.138,
+          "sd": 584.2112
+        },
+        "nox_g": {
+          "mean": 32.3627,
+          "sd": 0.2181
+        },
+        "fuel_g": {
+          "mean": 29722.854,
+          "sd": 189.3935
+        },
+        "phase_transitions": {
+          "mean": 100.0,
+          "sd": 0.0
+        }
+      },
+      "actuated": {
+        "throughput_arrived": {
+          "mean": 297.0,
+          "sd": 0.0
+        },
+        "unfinished_vehicles": {
+          "mean": 0.0,
+          "sd": 0.0
+        },
+        "avg_wait_per_veh_s": {
+          "mean": 2.2646,
+          "sd": 0.076
+        },
+        "mean_trip_duration_s": {
+          "mean": 140.2168,
+          "sd": 1.8975
+        },
+        "mean_time_loss_s": {
+          "mean": 43.0332,
+          "sd": 1.3183
+        },
+        "co2_g": {
+          "mean": 92135.51,
+          "sd": 835.6667
+        },
+        "nox_g": {
+          "mean": 32.5361,
+          "sd": 0.2696
+        },
+        "fuel_g": {
+          "mean": 29869.186,
+          "sd": 270.9147
+        },
+        "phase_transitions": {
+          "mean": 152.0,
+          "sd": 3.5355
+        }
+      },
+      "max_pressure": {
+        "throughput_arrived": {
+          "mean": 297.0,
+          "sd": 0.0
+        },
+        "unfinished_vehicles": {
+          "mean": 0.0,
+          "sd": 0.0
+        },
+        "avg_wait_per_veh_s": {
+          "mean": 0.4902,
+          "sd": 0.0252
+        },
+        "mean_trip_duration_s": {
+          "mean": 124.5144,
+          "sd": 1.1625
+        },
+        "mean_time_loss_s": {
+          "mean": 27.3258,
+          "sd": 0.6263
+        },
+        "co2_g": {
+          "mean": 84105.08,
+          "sd": 387.9457
+        },
+        "nox_g": {
+          "mean": 29.4855,
+          "sd": 0.1286
+        },
+        "fuel_g": {
+          "mean": 27265.788,
+          "sd": 125.7697
+        },
+        "phase_transitions": {
+          "mean": 151.6,
+          "sd": 2.9665
+        }
+      }
+    }
+  },
+  "paired_vs_fixed_time": {
+    "300s": {
+      "avg_wait_per_veh_s": {
+        "diff_mean": -1.6378,
+        "diff_sd": 0.1118,
+        "ci95_low": -1.7766,
+        "ci95_high": -1.499,
+        "significant_95": true
+      },
+      "mean_trip_duration_s": {
+        "diff_mean": -9.9676,
+        "diff_sd": 1.6685,
+        "ci95_low": -12.0393,
+        "ci95_high": -7.8959,
+        "significant_95": true
+      },
+      "mean_time_loss_s": {
+        "diff_mean": -11.9304,
+        "diff_sd": 1.3817,
+        "ci95_low": -13.6461,
+        "ci95_high": -10.2147,
+        "significant_95": true
+      },
+      "co2_g": {
+        "diff_mean": -1889.374,
+        "diff_sd": 233.0869,
+        "ci95_low": -2178.7896,
+        "ci95_high": -1599.9584,
+        "significant_95": true
+      },
+      "nox_g": {
+        "diff_mean": -0.7384,
+        "diff_sd": 0.0908,
+        "ci95_low": -0.8511,
+        "ci95_high": -0.6257,
+        "significant_95": true
+      },
+      "fuel_g": {
+        "diff_mean": -612.528,
+        "diff_sd": 75.5665,
+        "ci95_low": -706.3562,
+        "ci95_high": -518.6998,
+        "significant_95": true
+      },
+      "throughput_arrived": {
+        "diff_mean": 11.6,
+        "diff_sd": 1.5166,
+        "ci95_low": 9.7169,
+        "ci95_high": 13.4831,
+        "significant_95": true
+      }
+    },
+    "900s": {
+      "avg_wait_per_veh_s": {
+        "diff_mean": -1.5722,
+        "diff_sd": 0.09,
+        "ci95_low": -1.6839,
+        "ci95_high": -1.4605,
+        "significant_95": true
+      },
+      "mean_trip_duration_s": {
+        "diff_mean": -15.2034,
+        "diff_sd": 1.3554,
+        "ci95_low": -16.8864,
+        "ci95_high": -13.5204,
+        "significant_95": true
+      },
+      "mean_time_loss_s": {
+        "diff_mean": -15.19,
+        "diff_sd": 1.3098,
+        "ci95_low": -16.8163,
+        "ci95_high": -13.5637,
+        "significant_95": true
+      },
+      "co2_g": {
+        "diff_mean": -7579.058,
+        "diff_sd": 914.3591,
+        "ci95_low": -8714.3848,
+        "ci95_high": -6443.7312,
+        "significant_95": true
+      },
+      "nox_g": {
+        "diff_mean": -2.8771,
+        "diff_sd": 0.3337,
+        "ci95_low": -3.2915,
+        "ci95_high": -2.4627,
+        "significant_95": true
+      },
+      "fuel_g": {
+        "diff_mean": -2457.066,
+        "diff_sd": 296.4244,
+        "ci95_low": -2825.1254,
+        "ci95_high": -2089.0066,
+        "significant_95": true
+      },
+      "throughput_arrived": {
+        "diff_mean": 0.0,
+        "diff_sd": 0.0,
+        "ci95_low": 0.0,
+        "ci95_high": 0.0,
+        "significant_95": false
+      }
+    }
+  },
+  "paired_vs_actuated": {
+    "300s": {
+      "avg_wait_per_veh_s": {
+        "diff_mean": -1.6938,
+        "diff_sd": 0.1339,
+        "ci95_low": -1.86,
+        "ci95_high": -1.5276,
+        "significant_95": true
+      },
+      "mean_trip_duration_s": {
+        "diff_mean": -10.9958,
+        "diff_sd": 2.1802,
+        "ci95_low": -13.7029,
+        "ci95_high": -8.2887,
+        "significant_95": true
+      },
+      "mean_time_loss_s": {
+        "diff_mean": -12.8114,
+        "diff_sd": 1.7353,
+        "ci95_low": -14.966,
+        "ci95_high": -10.6568,
+        "significant_95": true
+      },
+      "co2_g": {
+        "diff_mean": -2084.948,
+        "diff_sd": 341.8267,
+        "ci95_low": -2509.3819,
+        "ci95_high": -1660.5141,
+        "significant_95": true
+      },
+      "nox_g": {
+        "diff_mean": -0.8077,
+        "diff_sd": 0.1163,
+        "ci95_low": -0.9521,
+        "ci95_high": -0.6633,
+        "significant_95": true
+      },
+      "fuel_g": {
+        "diff_mean": -675.928,
+        "diff_sd": 110.8137,
+        "ci95_low": -813.5214,
+        "ci95_high": -538.3346,
+        "significant_95": true
+      },
+      "throughput_arrived": {
+        "diff_mean": 9.8,
+        "diff_sd": 3.8987,
+        "ci95_low": 4.9591,
+        "ci95_high": 14.6409,
+        "significant_95": true
+      }
+    },
+    "900s": {
+      "avg_wait_per_veh_s": {
+        "diff_mean": -1.7744,
+        "diff_sd": 0.0914,
+        "ci95_low": -1.8878,
+        "ci95_high": -1.661,
+        "significant_95": true
+      },
+      "mean_trip_duration_s": {
+        "diff_mean": -15.7024,
+        "diff_sd": 0.9022,
+        "ci95_low": -16.8226,
+        "ci95_high": -14.5822,
+        "significant_95": true
+      },
+      "mean_time_loss_s": {
+        "diff_mean": -15.7074,
+        "diff_sd": 0.9093,
+        "ci95_low": -16.8364,
+        "ci95_high": -14.5784,
+        "significant_95": true
+      },
+      "co2_g": {
+        "diff_mean": -8030.43,
+        "diff_sd": 567.3293,
+        "ci95_low": -8734.8624,
+        "ci95_high": -7325.9976,
+        "significant_95": true
+      },
+      "nox_g": {
+        "diff_mean": -3.0506,
+        "diff_sd": 0.2004,
+        "ci95_low": -3.2994,
+        "ci95_high": -2.8018,
+        "significant_95": true
+      },
+      "fuel_g": {
+        "diff_mean": -2603.398,
+        "diff_sd": 183.9226,
+        "ci95_low": -2831.7681,
+        "ci95_high": -2375.0279,
+        "significant_95": true
+      },
+      "throughput_arrived": {
+        "diff_mean": 0.0,
+        "diff_sd": 0.0,
+        "ci95_low": 0.0,
+        "ci95_high": 0.0,
+        "significant_95": false
+      }
+    }
+  },
+  "old_vs_new_300s": {
+    "fixed_time": {
+      "throughput_arrived": {
+        "old_mean": 78.2,
+        "new_mean": 79.8
+      },
+      "avg_wait_per_veh_s": {
+        "old_mean": 2.448,
+        "new_mean": 2.0356
+      },
+      "co2_g": {
+        "old_mean": 33062.456,
+        "new_mean": 33111.104
+      },
+      "nox_g": {
+        "old_mean": 11.7261,
+        "new_mean": 11.7105
+      }
+    },
+    "actuated": {
+      "throughput_arrived": {
+        "old_mean": 84.2,
+        "new_mean": 81.6
+      },
+      "avg_wait_per_veh_s": {
+        "old_mean": 2.081,
+        "new_mean": 2.0916
+      },
+      "co2_g": {
+        "old_mean": 32826.512,
+        "new_mean": 33306.678
+      },
+      "nox_g": {
+        "old_mean": 11.6279,
+        "new_mean": 11.7798
+      }
+    },
+    "max_pressure": {
+      "throughput_arrived": {
+        "old_mean": 94.0,
+        "new_mean": 91.4
+      },
+      "avg_wait_per_veh_s": {
+        "old_mean": 0.0884,
+        "new_mean": 0.3978
+      },
+      "co2_g": {
+        "old_mean": 30108.146,
+        "new_mean": 31221.73
+      },
+      "nox_g": {
+        "old_mean": 10.5664,
+        "new_mean": 10.9721
+      }
+    }
+  }
+}

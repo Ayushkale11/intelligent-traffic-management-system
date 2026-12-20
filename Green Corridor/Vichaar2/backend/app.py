@@ -273,6 +273,8 @@ def _audit_files_sig(db_path, checkpoint_path=None):
       SQLite DB header (including file change counter) and the head/tail of
       the WAL file (128 B head + last 4,096 B tail), catching same-size or
       preserved-mtime out-of-process updates immediately.
+    Note: This is a cache-invalidation heuristic, NOT a security boundary;
+    violation approval and evidence-bundle lookups pass use_cache=False.
     """
     paths = [db_path, f"{db_path}-wal"]
     if checkpoint_path:

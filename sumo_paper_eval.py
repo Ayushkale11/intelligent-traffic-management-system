@@ -148,7 +148,7 @@ def _open_traci(cmd):
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
     full_cmd = list(cmd) + ["--remote-port", str(port)]
-    proc = subprocess.Popen(full_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    proc = subprocess.Popen(full_cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     time.sleep(0.15)
     try:
         traci.init(port, numRetries=20)
