@@ -36,5 +36,24 @@ Tracks old claims in `paper/main.tex` against verified `research_results_v2/` da
   - **Remaining limit (documented honestly):** Legacy callers omitting `request_nonce` are still accepted in dev mode (`REQUIRE_DISPATCH_NONCE=False`) for backward compatibility with existing integration tests (`test_driver_auth_and_dispatch_tokens`, `test_replayed_emergency_request_within_token_ttl_observed_behavior`). In production (`FLASK_ENV=production` or `REQUIRE_DISPATCH_NONCE=1`), missing `request_nonce` or `request_ts` is rejected with `400`.
   - *Replay cache properties:* `REPLAY_CACHE_MAX = 10,000` entries, `REPLAY_WINDOW_S = 60 s`; expired entries are pruned before each check and overflow evicts the oldest inserted key (FIFO). **In-memory only:** cache state is lost on process restart (mitigated by the 60 s timestamp window).
   - *Future work:* Per-session body HMAC (key issued at login, signing canonical request bodies) was evaluated and deferred because it requires coordinated client/backend signing changes across `login.html`, `dashboard.html`, and external scripts.
-- **Verified tests (`TestAuditSecurityPhase3` and `TestPhase3dCacheAndReplay` in `test_traffic_integration.py`):** `test_replayed_dispatch_token_after_logout_rejected`, `test_replayed_emergency_request_within_token_ttl_observed_behavior`, `test_replay_impact_and_nonce_mitigation`, `test_cache_invalidates_on_tail_delete`, `test_cache_invalidates_on_row_edit_meta_edit_and_rollback`, `test_cache_updates_on_legitimate_append`, `test_strict_replay_nonce_and_ts_enforcement`.
+- **Verified tests (`TestAuditSecurityPhase3` and `TestPhase3dCacheAndReplay` in `test_traffic_integration.py`):** `test_replayed_dispatch_token_after_logout_rejected`, `test_replayed_emergency_request_within_token_ttl_observed_behavior`, `test_replay_impact_and_nonce_mitigation`, `test_cache_invalidates_on_tail_delete`, `test_cache_invalidates_on_row_edit_meta_edit_and_rollback`, `test_cache_updates_on_legitimate_append`, `test_strict_replay_nonce_and_ts_enforcement`, `test_preserved_timestamp_tamper_detected`.
+
+## Phase 4 — SUMO 1.29 Equal-Clearance Claims
+
+- **Old claim:** `"In SUMO 1.29, Max-Pressure delivers +20.2% throughput and -8.9% CO2 over fixed-time control"` (with zero-clearance Max-Pressure vs 3 s yellow Fixed-Time and 10 s yellow Actuated; fuel erroneously labeled `fuel_ml`).
+- **Verdict:** **Substantially supported (with corrected equal-clearance figures and fixed `fuel_g` units).**
+- **Evidence (`sumo_equal_clearance_{300s,900s}.csv`, `sumo_equal_clearance_comparison.json`, 3 s yellow + 2 s all-red + 10 s min green for all policies, `n = 5`):**
+  - Wait time for Max-Pressure rose from `0.088 s` (zero clearance) to **`0.398 s`** (`300 s`) / **`0.490 s`** (`900 s`), confirming zero clearance accounted for `~0.31 s` of the old figure.
+  - Yet under strict equal clearance, Max-Pressure strongly outperforms Fixed-Time on **every paired 95% t-CI**:
+    - `300 s`: `−1.64 s` wait (`[−1.78, −1.50]`), `−11.93 s` time loss (`[−13.65, −10.21]`), `−1,889 g` CO₂ (`−5.7%`), `+11.6` arrived veh (`+14.5%`).
+    - `900 s` (`297/297` arrived): `−1.57 s` wait (`[−1.68, −1.46]`), `−15.19 s` time loss (`[−16.82, −13.56]`), `−7,579 g` CO₂ (`−8.3%`), `−2.88 g` NOₓ (`−8.9%`).
+- **Recommendation:** **KEEP** the equal-clearance SUMO 1.29 table in Sec. V.E (replacing the old unequal-clearance table).
+
+## Phase 2 / 3 / 5 — Clock-Skew, Audit, and Vision Claims
+
+- **Old `"37–40% false citations (naive)"` & `"0.00% skew-aware"`:** **Rewritten.** Replaced vague baseline labels with exact rules (`cite_on_yellow`: `17.49–20.49%`, `cite_on_red_only`: `0.43–3.17%` over assumed `L=0..600 ms`); report exact Clopper–Pearson bound (`0/5,173`, `≤ 0.058%`), `93.87%` true-violation auto-citations, `59.2` referrals/1,000, and **honest failures when `W < offset`**.
+- **Old `"non-repudiable"`:** **Weakened to `"cryptographically verifiable"`.** HMAC uses a shared secret and does not provide third-party non-repudiation.
+- **Old `"14.4–20.6 µs per transition"` audit claim:** **Replaced** with real persistent SQLite (`WAL + synchronous=FULL`, NVMe SSD): `11.14–13.67 ms` p50 append latency, `120.69 ops/s` peak at 4 threads, `348.28 ms` full verify at 5,000 entries, `0.35 ms` warm cached lookup vs `100.62 ms` uncached approval lookup.
+- **Old `"YOLO11s 94.14% precision / 80.57% mAP@50"`:** **Excluded from abstract/results** (dataset and settings NOT FOUND in workspace or git history; wrapped in `% AUTHOR-DECISION`).
+
 
