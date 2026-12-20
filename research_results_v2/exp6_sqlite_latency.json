@@ -4,9 +4,13 @@
     "processor": "Intel64 Family 6 Model 183 Stepping 1, GenuineIntel",
     "cpu_count": 20,
     "python": "3.11.7",
-    "disk_media_type": "UNKNOWN",
+    "disk_media_type": "SSD",
     "sqlite_journal_mode": "WAL",
-    "sqlite_synchronous": "FULL"
+    "sqlite_synchronous": "FULL",
+    "disk_model": "NVMe 2550 Micron 1024GB",
+    "disk_bus_type": "NVMe",
+    "db_drive": "E: (NTFS)",
+    "disk_probe_cmd": "Get-CimInstance -Namespace root\\microsoft\\windows\\storage -ClassName MSFT_PhysicalDisk; Get-Partition -DriveLetter E | Get-Disk; Get-Volume -DriveLetter E"
   },
   "chain_length_perf": [
     {

@@ -54,10 +54,13 @@ _DRIVER_PW_HASH = hashlib.pbkdf2_hmac("sha256", _RAW_DRIVER_PASSWORD.encode("utf
 del _RAW_DRIVER_PASSWORD
 
 DISPATCH_SECRET = (os.environ.get("DISPATCH_SECRET") or secrets.token_hex(32)).encode("utf-8")
-DISPATCH_TOKEN_TTL_S = int(os.environ.get("DISPATCH_TOKEN_TTL_S", "3600"))
+DISPATCH_TOKEN_TTL_S = int(os.environ.get("DISPATCH_TOKEN_TTL_S", "900"))
 DISPATCH_AUTH_REQUIRED = os.environ.get("FLASK_ENV") == "production" or os.environ.get("DISPATCH_AUTH_REQUIRED", "0").strip().lower() in ("1", "true", "yes")
 DISPATCH_COOKIE = "gc_dispatch_session"
 REVOKED_DISPATCH_TOKENS = set()
+REPLAY_WINDOW_S = int(os.environ.get("REPLAY_WINDOW_S", "60"))
+REPLAY_CACHE_MAX = int(os.environ.get("REPLAY_CACHE_MAX", "10000"))
+REPLAY_CACHE = {}  # nonce -> seen_at_epoch_s (bounded FIFO/expiry)
 
 
 def _verify_driver_password(candidate):
@@ -230,6 +233,7 @@ def _reinit_signal_audit_store(db_path, max_entries=None, checkpoint_path=None):
     global SIGNAL_AUDIT_DB_PATH, SIGNAL_AUDIT_CHECKPOINT_PATH, SIGNAL_AUDIT_STORE
     SIGNAL_AUDIT_DB_PATH = db_path
     SIGNAL_AUDIT_CHECKPOINT_PATH = checkpoint_path
+    _VERIFIED_CHAIN_CACHE.clear()
     SIGNAL_AUDIT_STORE = SQLiteSignalAuditStore(
         db_path,
         max_entries=SIGNAL_AUDIT_MAX_ENTRIES if max_entries is None else max_entries,
@@ -238,6 +242,24 @@ def _reinit_signal_audit_store(db_path, max_entries=None, checkpoint_path=None):
     )
     _restore_signal_audit_logs()
     return SIGNAL_AUDIT_STORE
+
+
+_VERIFIED_CHAIN_CACHE = {}  # (db_path, junction_id) -> (file_sig, result_dict)
+
+
+def _audit_files_sig(db_path, checkpoint_path=None):
+    """Lightweight stat signature for DB + WAL + optional external checkpoint."""
+    paths = [db_path, f"{db_path}-wal"]
+    if checkpoint_path:
+        paths.append(checkpoint_path)
+    out = []
+    for p in paths:
+        try:
+            st = os.stat(p)
+            out.append((p, st.st_size, st.st_mtime_ns))
+        except OSError:
+            out.append((p, None, None))
+    return tuple(out)
 
 
 def _canonical_audit_bytes(payload):
@@ -306,6 +328,7 @@ def append_signal_audit(
         entry = SIGNAL_AUDIT_STORE.append_atomic(
             j_key, state_sig, _build_entry, max_entries=SIGNAL_AUDIT_MAX_ENTRIES
         )
+        _VERIFIED_CHAIN_CACHE.pop((SIGNAL_AUDIT_STORE.db_path, j_key), None)
         chain, err = SIGNAL_AUDIT_STORE.load_junction(j_key)
         if not err and chain is not None:
             SIGNAL_AUDIT_LOGS[j_key] = chain
@@ -374,23 +397,32 @@ def verify_signal_entry(entry, expected_junction_id=None):
 
 
 def _get_chain_for_read(junction_id, audit_store=None):
-    """Fetch chain from explicit dict (tests) or directly from persistent SQLite (live)."""
+    """Fetch chain from explicit dict (tests) or persistent SQLite (cached when DB files unchanged)."""
     j_key = str(junction_id)
     if audit_store is not None:
         return audit_store.get(j_key), None
     if SIGNAL_AUDIT_STORE.corrupt:
         return None, SIGNAL_AUDIT_STORE.corrupt_reason
-    # If an in-memory entry was mutated (e.g., tampering tests), detect it directly too.
+    cache_key = (SIGNAL_AUDIT_STORE.db_path, j_key)
+    cur_sig = _audit_files_sig(SIGNAL_AUDIT_STORE.db_path, SIGNAL_AUDIT_STORE.checkpoint_path)
+    cached = _VERIFIED_CHAIN_CACHE.get(cache_key)
+    mem = SIGNAL_AUDIT_LOGS.get(j_key)
+    if cached is not None and cached[0] == cur_sig and mem is not None:
+        # Ensure in-memory copy was not tampered with directly since verification
+        if mem.get("entries") and mem["entries"][-1].get("entry_hash") == cached[1].get("head_hash"):
+            return mem, None
+    # Full reload from SQLite whenever file stat changed or cache missed
     persisted, err = SIGNAL_AUDIT_STORE.load_junction(j_key)
     if err:
+        _VERIFIED_CHAIN_CACHE.pop(cache_key, None)
         return None, err
-    mem = SIGNAL_AUDIT_LOGS.get(j_key)
     if (
         mem is not None
         and persisted is not None
         and len(mem.get("entries", [])) == len(persisted.get("entries", []))
         and mem.get("entries") != persisted.get("entries")
     ):
+        _VERIFIED_CHAIN_CACHE.pop(cache_key, None)
         return mem, None
     if persisted is not None:
         SIGNAL_AUDIT_LOGS[j_key] = persisted
@@ -398,9 +430,18 @@ def _get_chain_for_read(junction_id, audit_store=None):
     return mem, None
 
 
-def verify_signal_chain(junction_id, audit_store=None):
+def verify_signal_chain(junction_id, audit_store=None, use_cache=False):
     """Walk a junction's audit log verifying storage integrity, seq continuity, timestamp monotonicity, prev_hash, hashes, and HMACs."""
     j_key = str(junction_id)
+    if use_cache and audit_store is None and not SIGNAL_AUDIT_STORE.corrupt:
+        cache_key = (SIGNAL_AUDIT_STORE.db_path, j_key)
+        cur_sig = _audit_files_sig(SIGNAL_AUDIT_STORE.db_path, SIGNAL_AUDIT_STORE.checkpoint_path)
+        cached = _VERIFIED_CHAIN_CACHE.get(cache_key)
+        mem = SIGNAL_AUDIT_LOGS.get(j_key)
+        if cached is not None and cached[0] == cur_sig and cached[1].get("chain_valid"):
+            if mem is not None and mem.get("entries") and mem["entries"][-1].get("entry_hash") == cached[1].get("head_hash"):
+                # Fast path: DB/WAL/checkpoint files unchanged and memory intact since last full verification.
+                return dict(cached[1])
     chain, storage_err = _get_chain_for_read(j_key, audit_store=audit_store)
     if storage_err:
         return {
@@ -543,7 +584,7 @@ def verify_signal_chain(junction_id, audit_store=None):
                     "reason": "rollback detected against external checkpoint",
                 }
 
-    return {
+    result = {
         "junction_id": j_key,
         "chain_valid": True,
         "entry_count": len(chain["entries"]),
@@ -552,6 +593,11 @@ def verify_signal_chain(junction_id, audit_store=None):
         "broken_seq": None,
         "reason": "OK",
     }
+    if audit_store is None and not SIGNAL_AUDIT_STORE.corrupt:
+        cache_key = (SIGNAL_AUDIT_STORE.db_path, j_key)
+        cur_sig = _audit_files_sig(SIGNAL_AUDIT_STORE.db_path, SIGNAL_AUDIT_STORE.checkpoint_path)
+        _VERIFIED_CHAIN_CACHE[cache_key] = (cur_sig, dict(result))
+    return result
 
 
 def lookup_signal_at_time(junction_id, at_ts_ms, approach="N", skew_ms=250, max_stale_ms=None, audit_store=None):
@@ -577,7 +623,7 @@ def lookup_signal_at_time(junction_id, at_ts_ms, approach="N", skew_ms=250, max_
         return None
 
     # Never trust a corrupted, truncated, duplicated, or reordered chain for historical enforcement.
-    chain_check = verify_signal_chain(j_key, audit_store=audit_store)
+    chain_check = verify_signal_chain(j_key, audit_store=audit_store, use_cache=True)
     if not chain_check["chain_valid"]:
         return {
             "junction_id": j_key,
@@ -1753,6 +1799,42 @@ def get_route():
     return jsonify(fallback)
 
 
+def _check_replay_nonce(data):
+    """
+    Minimal bounded replay protection when caller includes `request_nonce` (JSON)
+    or `X-Request-Nonce` header (and optional `request_ts` epoch seconds).
+    Returns error response tuple or None if accepted.
+    """
+    nonce = (data.get("request_nonce") if isinstance(data, dict) else None) or request.headers.get("X-Request-Nonce")
+    if not nonce:
+        return None
+    nonce = str(nonce).strip()
+    if not nonce or len(nonce) > 128:
+        return jsonify(error="Invalid request_nonce"), 400
+    now = time.time()
+    req_ts = data.get("request_ts") if isinstance(data, dict) else None
+    if req_ts is not None:
+        try:
+            req_ts_f = float(req_ts)
+        except (TypeError, ValueError):
+            return jsonify(error="Invalid request_ts"), 400
+        if abs(now - req_ts_f) > REPLAY_WINDOW_S:
+            _record_safety_event("REPLAY_REJECTED", "network", f"Stale request_ts outside {REPLAY_WINDOW_S}s window")
+            return jsonify(error="Request timestamp outside replay window"), 409
+    # Prune expired nonces before checking
+    cutoff = now - REPLAY_WINDOW_S
+    expired = [k for k, ts in REPLAY_CACHE.items() if ts < cutoff]
+    for k in expired:
+        REPLAY_CACHE.pop(k, None)
+    if nonce in REPLAY_CACHE:
+        _record_safety_event("REPLAY_REJECTED", "network", f"Duplicate request_nonce rejected")
+        return jsonify(error="Replayed emergency request rejected"), 409
+    if len(REPLAY_CACHE) >= REPLAY_CACHE_MAX:
+        REPLAY_CACHE.pop(next(iter(REPLAY_CACHE)))
+    REPLAY_CACHE[nonce] = now
+    return None
+
+
 def dispatch_error(data):
     provided_token = _extract_request_dispatch_token(data)
     if provided_token:
@@ -1763,6 +1845,7 @@ def dispatch_error(data):
     elif DISPATCH_AUTH_REQUIRED:
         _record_safety_event("UNAUTHORIZED_DISPATCH", "network", "Missing required dispatch token")
         return jsonify(error="Signed dispatch token required for emergency preemption"), 401
+    return _check_replay_nonce(data)
 
 @app.route("/get-signal", methods=["POST"])
 def get_signal():

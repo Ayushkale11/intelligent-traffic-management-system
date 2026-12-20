@@ -810,9 +810,56 @@ class TestAuditSecurityPhase3(unittest.TestCase):
         with patch.object(app, "DISPATCH_AUTH_REQUIRED", True):
             r1 = anon.post("/get-corridor-signals", json=emerg_payload, headers={"Authorization": f"Bearer {token}"})
             r2 = anon.post("/get-corridor-signals", json=emerg_payload, headers={"Authorization": f"Bearer {token}"})
-        # Actual current behavior: BOTH are accepted (200) — no per-request replay nonce exists.
+        # Actual current behavior (without request_nonce): BOTH are accepted (200).
         self.assertEqual(r1.status_code, 200)
         self.assertEqual(r2.status_code, 200)
+
+    def test_replay_impact_and_nonce_mitigation(self):
+        """
+        Phase 3c: characterize replay impact on corridor queue / ETA, confirm
+        default TTL is shortened to 900 s, and verify nonce+timestamp protection.
+        """
+        import time
+        self.assertEqual(app.DISPATCH_TOKEN_TTL_S, 900)
+        app.REVOKED_DISPATCH_TOKENS.clear()
+        app.REPLAY_CACHE.clear()
+        app.CORRIDOR_QUEUES.clear()
+        login = self.client.post("/auth/driver-login", json={"driver_id": "driver1", "password": "1234"})
+        token = login.get_json()["dispatch_token"]
+        anon = app.app.test_client()
+        now_ts = time.time()
+
+        # First nonced emergency request -> accepted (200)
+        p1 = {
+            "junctions": [{"id": 0, "lat": 0.0005, "lng": 0}],
+            "ambulances": [{"id": "AMB-1", "lat": 0, "lng": 0, "route_coordinates": [[0, 0], [0.002, 0]], "speed_mps": 10}],
+            "amb_active": True,
+            "request_nonce": "nonce-abc-123",
+            "request_ts": now_ts,
+        }
+        with patch.object(app, "DISPATCH_AUTH_REQUIRED", True):
+            first = anon.post("/get-corridor-signals", json=p1, headers={"Authorization": f"Bearer {token}"})
+            self.assertEqual(first.status_code, 200)
+            # Replaying the exact same nonce -> rejected (409)
+            replay = anon.post("/get-corridor-signals", json=p1, headers={"Authorization": f"Bearer {token}"})
+            self.assertEqual(replay.status_code, 409)
+            # Stale timestamp outside REPLAY_WINDOW_S -> rejected (409)
+            stale = dict(p1, request_nonce="nonce-stale-999", request_ts=now_ts - app.REPLAY_WINDOW_S - 10)
+            stale_resp = anon.post("/get-corridor-signals", json=stale, headers={"Authorization": f"Bearer {token}"})
+            self.assertEqual(stale_resp.status_code, 409)
+
+        # Un-nonced replay with modified speed/ETA for same amb_id: verify no duplicate ID in CORRIDOR_QUEUES
+        # (sticky queue deduplicates amb_id), BUT spoofed ETA/route still updates live override when un-nonced.
+        p_fast = {
+            "junctions": [{"id": 0, "lat": 0.0005, "lng": 0}],
+            "ambulances": [{"id": "AMB-1", "lat": 0, "lng": 0, "route_coordinates": [[0, 0], [0.002, 0]], "speed_mps": 25}],
+            "amb_active": True,
+        }
+        with patch.object(app, "DISPATCH_AUTH_REQUIRED", True):
+            spoof_resp = anon.post("/get-corridor-signals", json=p_fast, headers={"Authorization": f"Bearer {token}"})
+        self.assertEqual(spoof_resp.status_code, 200)
+        q_entries = app.CORRIDOR_QUEUES.get(0, app.CORRIDOR_QUEUES.get("0", []))
+        self.assertEqual(q_entries.count("AMB-1"), 1)
 
 
 if __name__ == "__main__":

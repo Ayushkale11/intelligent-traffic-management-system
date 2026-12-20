@@ -25,3 +25,14 @@ Tracks old claims in `paper/main.tex` against verified `research_results_v2/` da
 - **Clearance interlock:** **Strongly supported.** Removing it causes **91.00 ± 4.62 unsafe direct switches/episode** (2,730 total; 95% CI `[89.28, 92.72]`, significant) while artificially lowering mean wait by **−11.50 s** (`[−11.83, −11.18]`, significant) and ambulance trip time by **−3.69 s** (`[−4.48, −2.89]`, significant).
 - **Post-corridor recovery:** **Weakly supported (wait only).** Removing it increases mean wait by **+0.125 s** (`[0.030, 0.219]`, significant at `n = 30`), with no significant change in p95 wait (`+0.33 s` `[−0.05, 0.72]`), overflow ticks (`+0.03` `[−0.03, 0.10]`), or ambulance trip (`0.0 s`).
 - **Spillback gating:** **Not supported on overflow ticks at `n = 30`.** Removing it changes overflow ticks by **−0.03** (`[−0.67, 0.61]`, NOT significant; `159` vs `158` total ticks) while significantly lowering mean wait (`−0.30 s` `[−0.44, −0.16]`) and p95 wait (`−1.43 s` `[−2.12, −0.74]`).
+  - *Stressed blocked-downstream check (`exp2_spillback_stress_30seeds.csv`, `J1 S` discharge `0.05×`, arrival `1.8×`, `init=16`, `t=40..110`):* gating fired `633` times (vs `134` standard); removing gating **significantly increased overflow ticks** by **`+2.37 ticks/ep`** (`95% CI [1.19, 3.54]`, `501` vs `430` total).
+
+## Phase 3c — Emergency Dispatch Replay Protection
+
+- **Old behavior (before Phase 3c):** Stateless HMAC bearer token (`DISPATCH_TOKEN_TTL_S = 3600` s) with no per-request nonce or timestamp window. Replaying a captured request within TTL was accepted (`200`). `CORRIDOR_QUEUES` deduplicated identical `amb_id` entries (sticky reservation prevents duplicate queue entries), **but** a replayed or spoofed request carrying an altered `speed_mps`, `eta_s`, or `route_coordinates` could still update live override state.
+- **New behavior (after Phase 3c, `app.py`):**
+  - Default `DISPATCH_TOKEN_TTL_S` shortened from `3600` s to **`900` s** (15 min).
+  - Bounded replay cache (`REPLAY_CACHE_MAX = 10000`, `REPLAY_WINDOW_S = 60` s): requests providing `request_nonce` (JSON) or `X-Request-Nonce` header (and optional `request_ts`) are **accepted once (`200`)** and **rejected on replay or stale timestamp (`409 Conflict`)**.
+  - **Remaining limit (documented honestly):** Legacy callers omitting `request_nonce` are still accepted for backward compatibility; production deployments should enforce `request_nonce` at the client/gateway.
+- **Verified tests (`TestAuditSecurityPhase3` in `test_traffic_integration.py`):** `test_replayed_dispatch_token_after_logout_rejected`, `test_replayed_emergency_request_within_token_ttl_observed_behavior`, `test_replay_impact_and_nonce_mitigation`.
+

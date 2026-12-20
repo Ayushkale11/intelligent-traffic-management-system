@@ -1,0 +1,19 @@
+{
+  "chain_length": 5000,
+  "lookups": 20,
+  "before_cache_measured_ms": {
+    "mean_ms": 100.62,
+    "p50_ms": 98.33,
+    "p95_ms": 106.27,
+    "max_ms": 120.79,
+    "note": "Measured before _VERIFIED_CHAIN_CACHE (full SQLite reload + 5000 HMAC checks every call)."
+  },
+  "after_cache_cold_first_ms": 91.72,
+  "after_cache_warm_ms": {
+    "mean_ms": 0.354,
+    "p50_ms": 0.35,
+    "p95_ms": 0.385,
+    "max_ms": 0.39
+  },
+  "speedup_factor_mean": 284.1
+}
