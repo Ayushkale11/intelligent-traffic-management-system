@@ -118,7 +118,7 @@ class CorridorTests(unittest.TestCase):
         bench = self.client.get("/benchmark-policies?steps=80&seed=42")
         self.assertEqual(bench.status_code, 200)
         results = bench.get_json()["results"]
-        self.assertEqual(len(results), 10)
+        self.assertEqual(len(results), 12)
         self.assertTrue(all(x["ambulance_trip_s"] is None for x in results))
         self.assertTrue(all(x["trip_time_saved_vs_fixed_s"] is None for x in results))
         self.assertEqual(self.client.get("/benchmark-policies?steps=bad").status_code, 400)

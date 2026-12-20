@@ -1,0 +1,16 @@
+variant,comparison,metric,variant_mean,full_stack_mean,n,diff_mean,diff_sd,ci95_low,ci95_high,t_crit_95_df4
+No Post-Corridor Recovery,variant_minus_FullSafetyStack,unsafe_direct_switches,0.0,0.0,5,0.0,0.0,0.0,0.0,2.7764451052
+No Post-Corridor Recovery,variant_minus_FullSafetyStack,overflow_ticks,2.6,2.6,5,0.0,0.0,0.0,0.0,2.7764451052
+No Post-Corridor Recovery,variant_minus_FullSafetyStack,avg_wait_s,20.596,20.368,5,0.228,0.2453,-0.0766,0.5326,2.7764451052
+No Post-Corridor Recovery,variant_minus_FullSafetyStack,p95_wait_s,59.0,58.4,5,0.6,1.1402,-0.8157,2.0157,2.7764451052
+No Post-Corridor Recovery,variant_minus_FullSafetyStack,ambulance_trip_censored_s,74.38,74.38,5,0.0,0.0,0.0,0.0,2.7764451052
+No Spillback Gating,variant_minus_FullSafetyStack,unsafe_direct_switches,0.0,0.0,5,0.0,0.0,0.0,0.0,2.7764451052
+No Spillback Gating,variant_minus_FullSafetyStack,overflow_ticks,4.0,2.6,5,1.4,3.1305,-2.487,5.287,2.7764451052
+No Spillback Gating,variant_minus_FullSafetyStack,avg_wait_s,20.01,20.368,5,-0.358,0.3462,-0.7879,0.0719,2.7764451052
+No Spillback Gating,variant_minus_FullSafetyStack,p95_wait_s,56.8,58.4,5,-1.6,1.8166,-3.8556,0.6556,2.7764451052
+No Spillback Gating,variant_minus_FullSafetyStack,ambulance_trip_censored_s,74.38,74.38,5,0.0,0.0,0.0,0.0,2.7764451052
+No Clearance Interlock (Unsafe),variant_minus_FullSafetyStack,unsafe_direct_switches,90.0,0.0,5,90.0,2.4495,86.9586,93.0414,2.7764451052
+No Clearance Interlock (Unsafe),variant_minus_FullSafetyStack,overflow_ticks,3.4,2.6,5,0.8,4.5497,-4.8492,6.4492,2.7764451052
+No Clearance Interlock (Unsafe),variant_minus_FullSafetyStack,avg_wait_s,8.934,20.368,5,-11.434,0.9991,-12.6745,-10.1935,2.7764451052
+No Clearance Interlock (Unsafe),variant_minus_FullSafetyStack,p95_wait_s,32.6,58.4,5,-25.8,5.5857,-32.7356,-18.8644,2.7764451052
+No Clearance Interlock (Unsafe),variant_minus_FullSafetyStack,ambulance_trip_censored_s,71.4,74.38,5,-2.98,2.0425,-5.5162,-0.4438,2.7764451052
