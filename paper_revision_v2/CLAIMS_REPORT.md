@@ -1,0 +1,27 @@
+# Claims Report — Paper Revision v2
+
+Tracks old claims in `paper/main.tex` against verified `research_results_v2/` data.
+
+## Phase 1b — Ambulance Travel-Time Reduction Claim
+
+- **Old claim:** `"Max-Pressure + GC reduced ambulance time 52.5%"` (comparing `Max-Pressure + GC` to `Fixed-Time` without preemption).
+- **Verdict:** **Weakened / Reattributed (conflates base policy with preemption).**
+- **Evidence (`research_results_v2/exp1_horizon400_summary.csv`, `exp1_horizon400_paired_ci.csv`, `n = 30` seeds `11..40`, `steps = 400`, `30/30` completed in every cell; `1000 m / 14 m/s = 71.43 s` free-flow floor):**
+  - **`rush_hour` (`steps = 400`):**
+    - `fixed_time`: `151.82 ± 0.78 s → 72.51 ± 0.91 s` (**−52.24%**, Δ = −79.31 s, 95% CI `[−79.64, −78.98]`), Δ avg wait **+0.45 s** `[0.40, 0.51]`, Δ p95 wait **+1.00 s** `[1.00, 1.00]`, Δ Jain **−0.0073** `[−0.0082, −0.0065]`.
+    - `actuated`: `116.41 ± 11.24 s → 71.55 ± 0.35 s` (**−38.54%**, Δ = −44.86 s, 95% CI `[−49.03, −40.69]`), Δ avg wait **+0.76 s** `[0.70, 0.81]`, Δ p95 wait **+2.57 s** `[2.29, 2.84]`, Δ Jain **−0.0043** `[−0.0054, −0.0032]`.
+    - `max_pressure`: `99.34 ± 17.53 s → 71.68 ± 0.50 s` (**−27.84%**, Δ = −27.66 s, 95% CI `[−34.13, −21.19]`), Δ avg wait **+0.70 s** `[0.66, 0.74]`, Δ p95 wait **+1.93 s** `[1.68, 2.19]`, Δ Jain **−0.0109** `[−0.0131, −0.0087]`.
+  - **`incident_blockage` (`steps = 400`):**
+    - `fixed_time`: `151.28 ± 0.32 s → 71.79 ± 0.42 s` (**−52.55%**, Δ = −79.49 s, 95% CI `[−79.67, −79.32]`), Δ avg wait **+0.41 s** `[0.35, 0.47]`.
+    - `actuated`: `115.65 ± 16.10 s → 71.43 ± 0.10 s` (**−38.24%**, Δ = −44.23 s, 95% CI `[−50.24, −38.21]`), Δ avg wait **+0.63 s** `[0.57, 0.69]`.
+    - `max_pressure`: `93.36 ± 15.52 s → 71.42 ± 0.08 s` (**−23.50%**, Δ = −21.94 s, 95% CI `[−27.72, −16.16]`), Δ avg wait **+0.73 s** `[0.68, 0.78]`.
+  - **180-step horizon (`n = 30`, `exp1_preemption_30seeds_paired_ci.csv`, cost to other traffic is larger over the shorter window dominated by preemption):**
+    - `rush_hour` `max_pressure`: Δ avg wait **+1.58 s** `[1.51, 1.65]`, Δ p95 **+7.73 s** `[7.15, 8.31]`, Δ Jain **−0.0415** `[−0.0474, −0.0355]`.
+    - `multi_ambulance` `max_pressure`: Δ avg wait **+2.93 s**, Δ p95 **+13.40 s** `[12.56, 14.24]`, Δ Jain **−0.0766** `[−0.0842, −0.0691]`.
+- **New wording:** *Green Corridor preemption accounts for virtually the entire ambulance travel-time reduction regardless of base policy: over a 400-step uncensored horizon (30/30 trips completed per arm), adding preemption brings Fixed-Time, Actuated, and Max-Pressure alike to the ~71.4 s free-flow floor (71.42–72.51 s), cutting trip time by 52.2–52.6% relative to Fixed-Time without preemption, 38.2–38.5% relative to Actuated, and 23.5–27.8% relative to Max-Pressure. Preemption incurs a statistically significant cost to non-emergency traffic (+0.41 to +0.76 s mean wait and +0.60 to +2.57 s p95 wait over 400 s; +1.58 s mean wait and +7.73 s p95 wait over 180 s under rush hour).*
+
+## Phase 1b — Safety-Stack Ablation Claims (`incident_blockage`, `n = 30` seeds `11..40`)
+
+- **Clearance interlock:** **Strongly supported.** Removing it causes **91.00 ± 4.62 unsafe direct switches/episode** (2,730 total; 95% CI `[89.28, 92.72]`, significant) while artificially lowering mean wait by **−11.50 s** (`[−11.83, −11.18]`, significant) and ambulance trip time by **−3.69 s** (`[−4.48, −2.89]`, significant).
+- **Post-corridor recovery:** **Weakly supported (wait only).** Removing it increases mean wait by **+0.125 s** (`[0.030, 0.219]`, significant at `n = 30`), with no significant change in p95 wait (`+0.33 s` `[−0.05, 0.72]`), overflow ticks (`+0.03` `[−0.03, 0.10]`), or ambulance trip (`0.0 s`).
+- **Spillback gating:** **Not supported on overflow ticks at `n = 30`.** Removing it changes overflow ticks by **−0.03** (`[−0.67, 0.61]`, NOT significant; `159` vs `158` total ticks) while significantly lowering mean wait (`−0.30 s` `[−0.44, −0.16]`) and p95 wait (`−1.43 s` `[−2.12, −0.74]`).

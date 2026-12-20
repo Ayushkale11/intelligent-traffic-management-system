@@ -1,0 +1,5 @@
+variant,n_seeds,avg_wait_mean_s,avg_wait_sd_s,p95_wait_mean_s,p95_wait_sd_s,max_wait_mean_s,max_wait_sd_s,unsafe_switches_mean,unsafe_switches_sd,unsafe_switches_total,overflow_ticks_mean,overflow_ticks_sd,overflow_ticks_total,spillback_holds_mean,spillback_holds_sd,ambulance_completed_n,ambulance_trip_censored_mean_s,ambulance_trip_censored_sd_s,mmu_faults_total
+Full Safety Stack,30,20.575,0.735,59.367,2.553,98.6,5.315,0.0,0.0,0,5.3,4.12,159,4.467,5.469,30,75.107,2.116,0
+No Post-Corridor Recovery,30,20.699,0.707,59.7,2.575,98.933,5.112,0.0,0.0,0,5.333,4.122,160,4.467,5.469,30,75.107,2.116,0
+No Spillback Gating,30,20.274,0.679,57.933,2.116,98.6,5.315,0.0,0.0,0,5.267,4.168,158,0.0,0.0,30,75.107,2.116,0
+No Clearance Interlock (Unsafe),30,9.071,0.606,33.367,3.253,73.9,9.528,91.0,4.616,2730,3.667,3.356,110,1.2,2.469,30,71.42,0.081,0
