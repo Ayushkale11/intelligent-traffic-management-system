@@ -1,0 +1,103 @@
+{
+  "environment": {
+    "os": "Windows-10-10.0.26300-SP0",
+    "processor": "Intel64 Family 6 Model 183 Stepping 1, GenuineIntel",
+    "cpu_count": 20,
+    "python": "3.11.7",
+    "disk_media_type": "UNKNOWN",
+    "sqlite_journal_mode": "WAL",
+    "sqlite_synchronous": "FULL"
+  },
+  "chain_length_perf": [
+    {
+      "chain_length": 100,
+      "append_total_ms": 1380.78,
+      "append_p50_ms": 13.498,
+      "append_p95_ms": 16.558,
+      "append_p99_ms": 20.33,
+      "append_mean_ms": 13.798,
+      "verify_total_ms": 10.59,
+      "chain_valid": true,
+      "db_total_bytes": 49152,
+      "db_total_kb": 48.0
+    },
+    {
+      "chain_length": 1000,
+      "append_total_ms": 14825.79,
+      "append_p50_ms": 13.666,
+      "append_p95_ms": 19.476,
+      "append_p99_ms": 24.357,
+      "append_mean_ms": 14.817,
+      "verify_total_ms": 54.29,
+      "chain_valid": true,
+      "db_total_bytes": 294912,
+      "db_total_kb": 288.0
+    },
+    {
+      "chain_length": 5000,
+      "append_total_ms": 60630.52,
+      "append_p50_ms": 11.14,
+      "append_p95_ms": 16.537,
+      "append_p99_ms": 22.953,
+      "append_mean_ms": 12.115,
+      "verify_total_ms": 348.28,
+      "chain_valid": true,
+      "db_total_bytes": 1376256,
+      "db_total_kb": 1344.0
+    }
+  ],
+  "concurrency_perf": [
+    {
+      "threads": 1,
+      "ops_per_thread": 50,
+      "total_ops": 50,
+      "errors": 0,
+      "wall_s": 0.78,
+      "throughput_ops_s": 64.08,
+      "p50_ms": 9.322,
+      "p95_ms": 14.354,
+      "p99_ms": 242.729,
+      "chain_valid": true,
+      "db_total_kb": 32.0
+    },
+    {
+      "threads": 2,
+      "ops_per_thread": 50,
+      "total_ops": 100,
+      "errors": 0,
+      "wall_s": 0.903,
+      "throughput_ops_s": 110.7,
+      "p50_ms": 10.703,
+      "p95_ms": 41.078,
+      "p99_ms": 55.867,
+      "chain_valid": true,
+      "db_total_kb": 44.0
+    },
+    {
+      "threads": 4,
+      "ops_per_thread": 50,
+      "total_ops": 200,
+      "errors": 0,
+      "wall_s": 1.657,
+      "throughput_ops_s": 120.69,
+      "p50_ms": 23.91,
+      "p95_ms": 97.29,
+      "p99_ms": 157.451,
+      "chain_valid": true,
+      "db_total_kb": 72.0
+    },
+    {
+      "threads": 8,
+      "ops_per_thread": 50,
+      "total_ops": 400,
+      "errors": 0,
+      "wall_s": 3.698,
+      "throughput_ops_s": 108.18,
+      "p50_ms": 9.049,
+      "p95_ms": 283.048,
+      "p99_ms": 612.117,
+      "chain_valid": true,
+      "db_total_kb": 128.0
+    }
+  ]
+}

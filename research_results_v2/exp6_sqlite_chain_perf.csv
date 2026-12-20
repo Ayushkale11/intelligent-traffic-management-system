@@ -1,0 +1,4 @@
+chain_length,append_total_ms,append_p50_ms,append_p95_ms,append_p99_ms,append_mean_ms,verify_total_ms,chain_valid,db_total_bytes,db_total_kb
+100,1380.78,13.498,16.558,20.33,13.798,10.59,True,49152,48.0
+1000,14825.79,13.666,19.476,24.357,14.817,54.29,True,294912,288.0
+5000,60630.52,11.14,16.537,22.953,12.115,348.28,True,1376256,1344.0

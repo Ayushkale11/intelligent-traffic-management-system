@@ -185,12 +185,31 @@ else:
 del _RAW_SIGNAL_AUDIT_SECRET
 SIGNAL_AUDIT_MAX_ENTRIES = max(50, int(os.environ.get("SIGNAL_AUDIT_MAX_ENTRIES", "5000")))
 SIGNAL_AUDIT_DB_PATH = os.environ.get("SIGNAL_AUDIT_DB_PATH") or os.path.join(BASE_DIR, "data", "signal_audit.db")
+SIGNAL_AUDIT_CHECKPOINT_PATH = os.environ.get("SIGNAL_AUDIT_CHECKPOINT_PATH") or None
 GENESIS_HASH = "0" * 64
 SIGNAL_AUDIT_LOGS = {}
 
 from signal_audit_store import SQLiteSignalAuditStore  # noqa: E402
 
-SIGNAL_AUDIT_STORE = SQLiteSignalAuditStore(SIGNAL_AUDIT_DB_PATH, max_entries=SIGNAL_AUDIT_MAX_ENTRIES)
+
+def _sign_audit_meta(junction_id, next_seq, anchor_seq, anchor_hash, head_entry_hash):
+    payload = {
+        "anchor_hash": str(anchor_hash),
+        "anchor_seq": int(anchor_seq),
+        "head_entry_hash": str(head_entry_hash),
+        "junction_id": str(junction_id),
+        "next_seq": int(next_seq),
+    }
+    raw = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hmac.new(SIGNAL_AUDIT_SECRET, raw, hashlib.sha256).hexdigest()
+
+
+SIGNAL_AUDIT_STORE = SQLiteSignalAuditStore(
+    SIGNAL_AUDIT_DB_PATH,
+    max_entries=SIGNAL_AUDIT_MAX_ENTRIES,
+    sign_meta_fn=_sign_audit_meta,
+    checkpoint_path=SIGNAL_AUDIT_CHECKPOINT_PATH,
+)
 
 
 def _restore_signal_audit_logs():
@@ -206,13 +225,16 @@ def _restore_signal_audit_logs():
 _restore_signal_audit_logs()
 
 
-def _reinit_signal_audit_store(db_path, max_entries=None):
+def _reinit_signal_audit_store(db_path, max_entries=None, checkpoint_path=None):
     """Switch active persistent audit store (used by isolated tests and restarts)."""
-    global SIGNAL_AUDIT_DB_PATH, SIGNAL_AUDIT_STORE
+    global SIGNAL_AUDIT_DB_PATH, SIGNAL_AUDIT_CHECKPOINT_PATH, SIGNAL_AUDIT_STORE
     SIGNAL_AUDIT_DB_PATH = db_path
+    SIGNAL_AUDIT_CHECKPOINT_PATH = checkpoint_path
     SIGNAL_AUDIT_STORE = SQLiteSignalAuditStore(
         db_path,
         max_entries=SIGNAL_AUDIT_MAX_ENTRIES if max_entries is None else max_entries,
+        sign_meta_fn=_sign_audit_meta,
+        checkpoint_path=checkpoint_path,
     )
     _restore_signal_audit_logs()
     return SIGNAL_AUDIT_STORE
@@ -441,12 +463,92 @@ def verify_signal_chain(junction_id, audit_store=None):
         prev_ts_ms = int(entry["ts_ms"])
         expected_prev = entry["entry_hash"]
 
+    # Tail-truncation detection: verify last retained entry matches meta.next_seq - 1
+    head_entry = chain["entries"][-1]
+    head_seq = int(head_entry["seq"])
+    head_hash = head_entry["entry_hash"]
+    if "next_seq" in chain and head_seq != int(chain["next_seq"]) - 1:
+        return {
+            "junction_id": j_key,
+            "chain_valid": False,
+            "entry_count": len(chain["entries"]),
+            "anchor_seq": int(chain.get("anchor_seq", 0)),
+            "head_hash": head_hash,
+            "broken_seq": int(chain["next_seq"]) - 1,
+            "reason": "tail truncation detected",
+        }
+
+    # Tamper-evident metadata HMAC check (persistent SQLite path)
+    if audit_store is None and "meta_sig" in chain:
+        expected_meta_sig = _sign_audit_meta(
+            j_key,
+            int(chain["next_seq"]),
+            int(chain.get("anchor_seq", 0)),
+            str(chain.get("anchor_hash", GENESIS_HASH)),
+            str(head_hash),
+        )
+        meta_sig = chain.get("meta_sig")
+        if not meta_sig or not hmac.compare_digest(str(meta_sig), expected_meta_sig):
+            return {
+                "junction_id": j_key,
+                "chain_valid": False,
+                "entry_count": len(chain["entries"]),
+                "anchor_seq": int(chain.get("anchor_seq", 0)),
+                "head_hash": head_hash,
+                "broken_seq": head_seq,
+                "reason": "meta signature mismatch",
+            }
+
+    # Optional external signed checkpoint check (detects full SQLite rollback)
+    if audit_store is None and SIGNAL_AUDIT_STORE.checkpoint_path:
+        cp = SIGNAL_AUDIT_STORE.read_external_checkpoint(j_key)
+        if cp is not None:
+            if cp.get("_corrupt"):
+                return {
+                    "junction_id": j_key,
+                    "chain_valid": False,
+                    "entry_count": len(chain["entries"]),
+                    "anchor_seq": int(chain.get("anchor_seq", 0)),
+                    "head_hash": head_hash,
+                    "broken_seq": head_seq,
+                    "reason": "external checkpoint corrupted",
+                }
+            expected_cp_sig = _sign_audit_meta(
+                cp.get("junction_id"),
+                cp.get("next_seq", -1),
+                cp.get("anchor_seq", -1),
+                cp.get("anchor_hash", ""),
+                cp.get("entry_hash", ""),
+            )
+            if not cp.get("sig") or not hmac.compare_digest(str(cp.get("sig")), expected_cp_sig):
+                return {
+                    "junction_id": j_key,
+                    "chain_valid": False,
+                    "entry_count": len(chain["entries"]),
+                    "anchor_seq": int(chain.get("anchor_seq", 0)),
+                    "head_hash": head_hash,
+                    "broken_seq": head_seq,
+                    "reason": "external checkpoint signature mismatch",
+                }
+            if head_seq < int(cp.get("seq", 0)) or (
+                head_seq == int(cp.get("seq", 0)) and head_hash != cp.get("entry_hash")
+            ):
+                return {
+                    "junction_id": j_key,
+                    "chain_valid": False,
+                    "entry_count": len(chain["entries"]),
+                    "anchor_seq": int(chain.get("anchor_seq", 0)),
+                    "head_hash": head_hash,
+                    "broken_seq": head_seq,
+                    "reason": "rollback detected against external checkpoint",
+                }
+
     return {
         "junction_id": j_key,
         "chain_valid": True,
         "entry_count": len(chain["entries"]),
         "anchor_seq": int(chain.get("anchor_seq", 0)),
-        "head_hash": chain["entries"][-1]["entry_hash"],
+        "head_hash": head_hash,
         "broken_seq": None,
         "reason": "OK",
     }

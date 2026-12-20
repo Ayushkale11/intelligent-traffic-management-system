@@ -676,5 +676,144 @@ class CrossingTests(unittest.TestCase):
         self.assertEqual(len(events), 2)
 
 
+class TestAuditSecurityPhase3(unittest.TestCase):
+    """Phase 3 audit-log security tests (tail truncation, meta HMAC, rollback, replay)."""
+
+    def setUp(self):
+        self.orig_db = app.SIGNAL_AUDIT_DB_PATH
+        self.orig_cp = app.SIGNAL_AUDIT_CHECKPOINT_PATH
+        self.client = app.app.test_client()
+
+    def tearDown(self):
+        app.SIGNAL_AUDIT_LOGS.clear()
+        app._reinit_signal_audit_store(self.orig_db, checkpoint_path=self.orig_cp)
+
+    def test_tail_truncation_detected(self):
+        import sqlite3
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = os.path.join(tmp, "tail.db")
+            app._reinit_signal_audit_store(db_path, max_entries=5000)
+            for i in range(5):
+                app.append_signal_audit(
+                    "9", "GREEN" if i % 2 == 0 else "ALL_RED",
+                    ["N"] if i % 2 == 0 else [], [], "DENSITY_FAIR", True, ts_ms=1000 + i * 1000,
+                )
+            self.assertTrue(app.verify_signal_chain("9")["chain_valid"])
+            # Delete the last k=2 rows directly from SQLite
+            conn = sqlite3.connect(db_path)
+            conn.execute("DELETE FROM signal_audit_entries WHERE junction_id='9' AND seq >= 3")
+            conn.commit()
+            conn.close()
+            app.SIGNAL_AUDIT_LOGS.clear()
+            ver = app.verify_signal_chain("9")
+            self.assertFalse(ver["chain_valid"])
+            self.assertIn("tail truncation", ver["reason"])
+            lk = app.lookup_signal_at_time("9", 2500, approach="N")
+            self.assertEqual(lk["verification_status"], "INVALID")
+            self.assertEqual(lk["signal_state"], "UNKNOWN")
+
+    def test_meta_next_seq_tampering_detected(self):
+        import sqlite3
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = os.path.join(tmp, "meta.db")
+            app._reinit_signal_audit_store(db_path, max_entries=5000)
+            app.append_signal_audit("8", "GREEN", ["N"], [], "DENSITY_FAIR", True, ts_ms=1000)
+            app.append_signal_audit("8", "ALL_RED", [], [], "DENSITY_FAIR", True, ts_ms=2000)
+            self.assertTrue(app.verify_signal_chain("8")["chain_valid"])
+            conn = sqlite3.connect(db_path)
+            conn.execute("UPDATE signal_audit_meta SET next_seq = 99 WHERE junction_id='8'")
+            conn.commit()
+            conn.close()
+            app.SIGNAL_AUDIT_LOGS.clear()
+            ver = app.verify_signal_chain("8")
+            self.assertFalse(ver["chain_valid"])
+            # Tail check fires first (head_seq 1 != next_seq - 1 = 98)
+            self.assertIn(ver["reason"], ("tail truncation detected", "meta signature mismatch"))
+
+            # Also test deleting last row AND editing next_seq to match (bypasses tail check, caught by meta_sig!)
+            conn = sqlite3.connect(db_path)
+            conn.execute("DELETE FROM signal_audit_entries WHERE junction_id='8' AND seq=1")
+            conn.execute("UPDATE signal_audit_meta SET next_seq = 1 WHERE junction_id='8'")
+            conn.commit()
+            conn.close()
+            app.SIGNAL_AUDIT_LOGS.clear()
+            ver2 = app.verify_signal_chain("8")
+            self.assertFalse(ver2["chain_valid"])
+            self.assertEqual(ver2["reason"], "meta signature mismatch")
+
+    def test_rollback_undetected_without_checkpoint_and_detected_with_checkpoint(self):
+        import shutil
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = os.path.join(tmp, "rb.db")
+            bak_path = os.path.join(tmp, "rb_old.db")
+            cp_path = os.path.join(tmp, "checkpoint.json")
+            # 1) Create DB at seq=0..1 with external checkpoint enabled
+            app._reinit_signal_audit_store(db_path, max_entries=5000, checkpoint_path=cp_path)
+            app.append_signal_audit("7", "GREEN", ["N"], [], "DENSITY_FAIR", True, ts_ms=1000)
+            app.append_signal_audit("7", "ALL_RED", [], [], "DENSITY_FAIR", True, ts_ms=2000)
+            # Snapshot consistent old DB copy (checkpoint WAL first via close/copy)
+            shutil.copy2(db_path, bak_path)
+            # 2) Advance live DB and checkpoint to seq=3
+            app.append_signal_audit("7", "GREEN", ["E"], [], "DENSITY_FAIR", True, ts_ms=3000)
+            app.append_signal_audit("7", "ALL_RED", [], [], "DENSITY_FAIR", True, ts_ms=4000)
+            self.assertTrue(app.verify_signal_chain("7")["chain_valid"])
+
+            # 3) Overwrite DB with old snapshot (remove WAL/SHM sidecars)
+            for suffix in ("-wal", "-shm"):
+                if os.path.exists(db_path + suffix):
+                    os.remove(db_path + suffix)
+            shutil.copy2(bak_path, db_path)
+
+            # WITHOUT external checkpoint: rollback appears internally valid (documented limitation)
+            app.SIGNAL_AUDIT_LOGS.clear()
+            app._reinit_signal_audit_store(db_path, max_entries=5000, checkpoint_path=None)
+            ver_no_cp = app.verify_signal_chain("7")
+            self.assertTrue(ver_no_cp["chain_valid"])
+
+            # WITH external checkpoint: rollback IS detected and fails closed
+            app.SIGNAL_AUDIT_LOGS.clear()
+            app._reinit_signal_audit_store(db_path, max_entries=5000, checkpoint_path=cp_path)
+            ver_cp = app.verify_signal_chain("7")
+            self.assertFalse(ver_cp["chain_valid"])
+            self.assertIn("rollback detected", ver_cp["reason"])
+
+    def test_replayed_dispatch_token_after_logout_rejected(self):
+        app.REVOKED_DISPATCH_TOKENS.clear()
+        login = self.client.post("/auth/driver-login", json={"driver_id": "driver1", "password": "1234"})
+        self.assertEqual(login.status_code, 200)
+        token = login.get_json()["dispatch_token"]
+        self.client.post("/auth/driver-logout", headers={"Authorization": f"Bearer {token}"})
+        emerg_payload = {
+            "junctions": [{"id": 0, "lat": 0, "lng": 0}],
+            "amb_active": True, "amb_lat": 0, "amb_lng": 0,
+            "route_coordinates": [[0, 0], [0.001, 0]], "speed_mps": 10,
+        }
+        anon = app.app.test_client()
+        with patch.object(app, "DISPATCH_AUTH_REQUIRED", True):
+            resp = anon.post("/get-corridor-signals", json=emerg_payload, headers={"Authorization": f"Bearer {token}"})
+        self.assertEqual(resp.status_code, 401)
+
+    def test_replayed_emergency_request_within_token_ttl_observed_behavior(self):
+        """
+        Records actual server behavior when an identical signed emergency request
+        is replayed within token TTL (stateless HMAC token has no per-request nonce).
+        """
+        app.REVOKED_DISPATCH_TOKENS.clear()
+        login = self.client.post("/auth/driver-login", json={"driver_id": "driver1", "password": "1234"})
+        token = login.get_json()["dispatch_token"]
+        emerg_payload = {
+            "junctions": [{"id": 0, "lat": 0, "lng": 0}],
+            "amb_active": True, "amb_lat": 0, "amb_lng": 0,
+            "route_coordinates": [[0, 0], [0.001, 0]], "speed_mps": 10,
+        }
+        anon = app.app.test_client()
+        with patch.object(app, "DISPATCH_AUTH_REQUIRED", True):
+            r1 = anon.post("/get-corridor-signals", json=emerg_payload, headers={"Authorization": f"Bearer {token}"})
+            r2 = anon.post("/get-corridor-signals", json=emerg_payload, headers={"Authorization": f"Bearer {token}"})
+        # Actual current behavior: BOTH are accepted (200) — no per-request replay nonce exists.
+        self.assertEqual(r1.status_code, 200)
+        self.assertEqual(r2.status_code, 200)
+
+
 if __name__ == "__main__":
     unittest.main()

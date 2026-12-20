@@ -561,6 +561,209 @@ def exp5_audit_tamper_and_scalability():
     }
 
 
+def _percentile_sorted(vals, p):
+    if not vals:
+        return None
+    s = sorted(vals)
+    idx = min(len(s) - 1, max(0, int(math.ceil((p / 100.0) * len(s))) - 1))
+    return s[idx]
+
+
+def exp6_sqlite_latency(chain_lengths=(100, 1000, 5000), thread_counts=(1, 2, 4, 8), ops_per_thread=50):
+    """
+    Persistent SQLiteSignalAuditStore benchmark (WAL + synchronous=FULL + meta HMAC).
+
+    Measures:
+    - Single-thread append latency (p50/p95/p99 ms) at chain lengths 100, 1000, 5000.
+    - Full-chain verify latency (ms) and DB file size (bytes) at each length.
+    - Concurrent append throughput & latency with 1, 2, 4, 8 threads.
+    - Logs CPU, disk type (Windows PowerShell lookup when available), and OS.
+    """
+    import platform
+    import subprocess
+    import tempfile
+    import threading
+    from signal_audit_store import SQLiteSignalAuditStore
+
+    disk_type = "UNKNOWN"
+    try:
+        ps = subprocess.run(
+            ["powershell", "-NoProfile", "-Command",
+             "Get-PhysicalDisk | Select-Object -First 1 -ExpandProperty MediaType"],
+            capture_output=True, text=True, timeout=5,
+        )
+        if ps.returncode == 0 and ps.stdout.strip():
+            disk_type = ps.stdout.strip()
+    except Exception:
+        pass
+
+    env_info = {
+        "os": platform.platform(),
+        "processor": platform.processor(),
+        "cpu_count": os.cpu_count(),
+        "python": platform.python_version(),
+        "disk_media_type": disk_type,
+        "sqlite_journal_mode": "WAL",
+        "sqlite_synchronous": "FULL",
+    }
+
+    length_rows = []
+    with tempfile.TemporaryDirectory() as tmp:
+        for n in chain_lengths:
+            db_path = os.path.join(tmp, f"audit_{n}.db")
+            store = SQLiteSignalAuditStore(
+                db_path, max_entries=max(5000, n), sign_meta_fn=corridor_app._sign_audit_meta
+            )
+            latencies_ms = []
+            t_total_start = time.perf_counter()
+            for idx in range(n):
+                color = "GREEN" if idx % 2 == 0 else "ALL_RED"
+                greens = ["N", "S"] if idx % 2 == 0 else []
+                state_sig = (color, tuple(greens), (), "DENSITY_FAIR", True)
+
+                def _build(seq, prev_hash, last_ts_ms=None, _idx=idx, _color=color, _greens=greens):
+                    ts = 1000 + _idx * 1000
+                    payload = {
+                        "junction_id": "J0",
+                        "seq": seq,
+                        "ts_ms": ts,
+                        "phase_color": _color,
+                        "green_approaches": _greens,
+                        "yellow_approaches": [],
+                        "mode": "DENSITY_FAIR",
+                        "mmu_ok": True,
+                        "prev_hash": prev_hash,
+                    }
+                    eh = corridor_app.hashlib.sha256(corridor_app._canonical_audit_bytes(payload)).hexdigest()
+                    return {**payload, "entry_hash": eh, "sig": corridor_app._sign_audit_hash(eh)}
+
+                t0 = time.perf_counter()
+                store.append_atomic("J0", state_sig, _build, max_entries=max(5000, n))
+                latencies_ms.append((time.perf_counter() - t0) * 1000.0)
+            total_append_ms = (time.perf_counter() - t_total_start) * 1000.0
+
+            # Full read + verify via verify_signal_chain on a temporary app store swap
+            orig_store = corridor_app.SIGNAL_AUDIT_STORE
+            orig_logs = corridor_app.SIGNAL_AUDIT_LOGS
+            try:
+                corridor_app.SIGNAL_AUDIT_STORE = store
+                corridor_app.SIGNAL_AUDIT_LOGS = {}
+                tv0 = time.perf_counter()
+                ver = corridor_app.verify_signal_chain("J0")
+                verify_ms = (time.perf_counter() - tv0) * 1000.0
+            finally:
+                corridor_app.SIGNAL_AUDIT_STORE = orig_store
+                corridor_app.SIGNAL_AUDIT_LOGS = orig_logs
+
+            db_bytes = sum(
+                os.path.getsize(db_path + suf)
+                for suf in ("", "-wal", "-shm")
+                if os.path.exists(db_path + suf)
+            )
+            length_rows.append({
+                "chain_length": n,
+                "append_total_ms": round(total_append_ms, 2),
+                "append_p50_ms": round(_percentile_sorted(latencies_ms, 50), 3),
+                "append_p95_ms": round(_percentile_sorted(latencies_ms, 95), 3),
+                "append_p99_ms": round(_percentile_sorted(latencies_ms, 99), 3),
+                "append_mean_ms": round(sum(latencies_ms) / len(latencies_ms), 3),
+                "verify_total_ms": round(verify_ms, 2),
+                "chain_valid": ver["chain_valid"],
+                "db_total_bytes": db_bytes,
+                "db_total_kb": round(db_bytes / 1024.0, 2),
+            })
+
+    conc_rows = []
+    with tempfile.TemporaryDirectory() as tmp:
+        for nth in thread_counts:
+            db_path = os.path.join(tmp, f"conc_{nth}.db")
+            store = SQLiteSignalAuditStore(
+                db_path, max_entries=5000, sign_meta_fn=corridor_app._sign_audit_meta
+            )
+            all_lats = []
+            lat_lock = threading.Lock()
+            errors = []
+
+            def worker(tid):
+                local_lats = []
+                try:
+                    for k in range(ops_per_thread):
+                        color = "GREEN" if (tid + k) % 2 == 0 else "ALL_RED"
+                        greens = ["N", "S"] if color == "GREEN" else []
+                        mode = f"T{tid}_{k}"
+                        state_sig = (color, tuple(greens), (), mode, True)
+
+                        def _build(seq, prev_hash, last_ts_ms=None, _color=color, _greens=greens, _mode=mode):
+                            ts = int(time.time() * 1000)
+                            if last_ts_ms is not None and ts < int(last_ts_ms):
+                                ts = int(last_ts_ms)
+                            payload = {
+                                "junction_id": "J0",
+                                "seq": seq,
+                                "ts_ms": ts,
+                                "phase_color": _color,
+                                "green_approaches": _greens,
+                                "yellow_approaches": [],
+                                "mode": _mode,
+                                "mmu_ok": True,
+                                "prev_hash": prev_hash,
+                            }
+                            eh = corridor_app.hashlib.sha256(corridor_app._canonical_audit_bytes(payload)).hexdigest()
+                            return {**payload, "entry_hash": eh, "sig": corridor_app._sign_audit_hash(eh)}
+
+                        t0 = time.perf_counter()
+                        store.append_atomic("J0", state_sig, _build, max_entries=5000)
+                        local_lats.append((time.perf_counter() - t0) * 1000.0)
+                except Exception as exc:
+                    errors.append(str(exc))
+                with lat_lock:
+                    all_lats.extend(local_lats)
+
+            t_wall0 = time.perf_counter()
+            threads = [threading.Thread(target=worker, args=(i,)) for i in range(nth)]
+            for th in threads:
+                th.start()
+            for th in threads:
+                th.join()
+            wall_s = time.perf_counter() - t_wall0
+            total_ops = nth * ops_per_thread
+
+            orig_store = corridor_app.SIGNAL_AUDIT_STORE
+            orig_logs = corridor_app.SIGNAL_AUDIT_LOGS
+            try:
+                corridor_app.SIGNAL_AUDIT_STORE = store
+                corridor_app.SIGNAL_AUDIT_LOGS = {}
+                ver = corridor_app.verify_signal_chain("J0")
+            finally:
+                corridor_app.SIGNAL_AUDIT_STORE = orig_store
+                corridor_app.SIGNAL_AUDIT_LOGS = orig_logs
+
+            db_bytes = sum(
+                os.path.getsize(db_path + suf)
+                for suf in ("", "-wal", "-shm")
+                if os.path.exists(db_path + suf)
+            )
+            conc_rows.append({
+                "threads": nth,
+                "ops_per_thread": ops_per_thread,
+                "total_ops": total_ops,
+                "errors": len(errors),
+                "wall_s": round(wall_s, 3),
+                "throughput_ops_s": round(total_ops / max(1e-6, wall_s), 2),
+                "p50_ms": round(_percentile_sorted(all_lats, 50), 3),
+                "p95_ms": round(_percentile_sorted(all_lats, 95), 3),
+                "p99_ms": round(_percentile_sorted(all_lats, 99), 3),
+                "chain_valid": ver["chain_valid"],
+                "db_total_kb": round(db_bytes / 1024.0, 2),
+            })
+
+    return {
+        "environment": env_info,
+        "chain_length_perf": length_rows,
+        "concurrency_perf": conc_rows,
+    }
+
+
 def _render_markdown(exp1, exp2, exp3, exp4, exp5):
     lines = [
         "# Track B Experimental Results Summary",
