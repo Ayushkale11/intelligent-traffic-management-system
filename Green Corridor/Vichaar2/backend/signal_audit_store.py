@@ -20,13 +20,17 @@ GENESIS_HASH = "0" * 64
 
 
 class SQLiteSignalAuditStore:
-    def __init__(self, db_path, max_entries=5000):
+    def __init__(self, db_path, max_entries=5000, sign_meta_fn=None, checkpoint_path=None):
         self.db_path = os.path.abspath(db_path)
         self.max_entries = max(1, int(max_entries))
+        self._sign_meta_fn = sign_meta_fn
+        self.checkpoint_path = os.path.abspath(checkpoint_path) if checkpoint_path else None
         self._lock = threading.RLock()
         self.corrupt = False
         self.corrupt_reason = None
         os.makedirs(os.path.dirname(self.db_path), exist_ok=True)
+        if self.checkpoint_path:
+            os.makedirs(os.path.dirname(self.checkpoint_path), exist_ok=True)
         self._init_schema()
 
     def _connect(self):
@@ -58,10 +62,15 @@ class SQLiteSignalAuditStore:
                         anchor_hash TEXT NOT NULL,
                         anchor_seq INTEGER NOT NULL,
                         next_seq INTEGER NOT NULL,
-                        last_state_sig TEXT
+                        last_state_sig TEXT,
+                        meta_sig TEXT
                     );
                     """
                 )
+                # Seamless migration for pre-Phase-3 databases lacking meta_sig
+                cols = {r[1] for r in conn.execute("PRAGMA table_info(signal_audit_meta);").fetchall()}
+                if "meta_sig" not in cols:
+                    conn.execute("ALTER TABLE signal_audit_meta ADD COLUMN meta_sig TEXT;")
                 conn.execute(
                     """
                     CREATE TABLE IF NOT EXISTS signal_audit_entries (
@@ -129,7 +138,7 @@ class SQLiteSignalAuditStore:
                     return None, self.corrupt_reason
                 chains = {}
                 meta_rows = conn.execute(
-                    "SELECT junction_id, anchor_hash, anchor_seq, next_seq, last_state_sig FROM signal_audit_meta"
+                    "SELECT junction_id, anchor_hash, anchor_seq, next_seq, last_state_sig, meta_sig FROM signal_audit_meta"
                 ).fetchall()
                 for mr in meta_rows:
                     j_key = str(mr["junction_id"])
@@ -149,6 +158,7 @@ class SQLiteSignalAuditStore:
                         "anchor_seq": int(mr["anchor_seq"]),
                         "next_seq": int(mr["next_seq"]),
                         "last_state_sig": last_sig,
+                        "meta_sig": str(mr["meta_sig"]) if mr["meta_sig"] is not None else None,
                         "entries": [],
                     }
                 entry_rows = conn.execute(
@@ -189,7 +199,7 @@ class SQLiteSignalAuditStore:
             try:
                 conn = self._connect()
                 mr = conn.execute(
-                    "SELECT junction_id, anchor_hash, anchor_seq, next_seq, last_state_sig FROM signal_audit_meta WHERE junction_id = ?",
+                    "SELECT junction_id, anchor_hash, anchor_seq, next_seq, last_state_sig, meta_sig FROM signal_audit_meta WHERE junction_id = ?",
                     (j_key,),
                 ).fetchone()
                 entry_rows = conn.execute(
@@ -215,6 +225,7 @@ class SQLiteSignalAuditStore:
                     "anchor_seq": int(mr["anchor_seq"]) if mr else 0,
                     "next_seq": int(mr["next_seq"]) if mr else (int(entry_rows[-1]["seq"]) + 1 if entry_rows else 0),
                     "last_state_sig": last_sig,
+                    "meta_sig": str(mr["meta_sig"]) if (mr and mr["meta_sig"] is not None) else None,
                     "entries": [self._row_to_entry(er) for er in entry_rows],
                 }
                 return chain, None
@@ -323,19 +334,26 @@ class SQLiteSignalAuditStore:
                     count -= 1
 
                 sig_json = json.dumps([state_sig[0], list(state_sig[1]), list(state_sig[2]), state_sig[3], bool(state_sig[4])])
+                head_hash = str(entry["entry_hash"])
+                meta_sig = None
+                if self._sign_meta_fn is not None:
+                    meta_sig = self._sign_meta_fn(j_key, next_seq, anchor_seq, anchor_hash, head_hash)
                 conn.execute(
                     """
-                    INSERT INTO signal_audit_meta (junction_id, anchor_hash, anchor_seq, next_seq, last_state_sig)
-                    VALUES (?, ?, ?, ?, ?)
+                    INSERT INTO signal_audit_meta (junction_id, anchor_hash, anchor_seq, next_seq, last_state_sig, meta_sig)
+                    VALUES (?, ?, ?, ?, ?, ?)
                     ON CONFLICT(junction_id) DO UPDATE SET
                         anchor_hash = excluded.anchor_hash,
                         anchor_seq = excluded.anchor_seq,
                         next_seq = excluded.next_seq,
-                        last_state_sig = excluded.last_state_sig
+                        last_state_sig = excluded.last_state_sig,
+                        meta_sig = excluded.meta_sig
                     """,
-                    (j_key, anchor_hash, anchor_seq, next_seq, sig_json),
+                    (j_key, anchor_hash, anchor_seq, next_seq, sig_json, meta_sig),
                 )
                 conn.execute("COMMIT;")
+                if self.checkpoint_path:
+                    self._write_external_checkpoint(j_key, int(entry["seq"]), head_hash, next_seq, anchor_seq, anchor_hash)
                 return entry
             except sqlite3.DatabaseError as exc:
                 if conn is not None:
@@ -349,3 +367,74 @@ class SQLiteSignalAuditStore:
             finally:
                 if conn is not None:
                     conn.close()
+
+    def _write_external_checkpoint(self, junction_id, seq, entry_hash, next_seq, anchor_seq, anchor_hash):
+        """Atomically persist a signed external checkpoint JSON outside SQLite."""
+        data = {}
+        if os.path.exists(self.checkpoint_path):
+            try:
+                with open(self.checkpoint_path, "r", encoding="utf-8") as f:
+                    loaded = json.load(f)
+                if isinstance(loaded, dict):
+                    data = loaded
+            except (OSError, ValueError):
+                data = {}
+        sig = (
+            self._sign_meta_fn(str(junction_id), int(next_seq), int(anchor_seq), str(anchor_hash), str(entry_hash))
+            if self._sign_meta_fn is not None
+            else None
+        )
+        data[str(junction_id)] = {
+            "junction_id": str(junction_id),
+            "seq": int(seq),
+            "entry_hash": str(entry_hash),
+            "next_seq": int(next_seq),
+            "anchor_seq": int(anchor_seq),
+            "anchor_hash": str(anchor_hash),
+            "sig": sig,
+        }
+        tmp_path = self.checkpoint_path + ".tmp"
+        with open(tmp_path, "w", encoding="utf-8") as f:
+            json.dump(data, f, sort_keys=True, indent=2)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp_path, self.checkpoint_path)
+
+    def read_change_token(self):
+        """
+        Zero-open-handle out-of-process change detector:
+        hashes the 100-byte SQLite header (incl. file change counter) and
+        head/tail of the WAL file (new frames appended on every commit, even
+        same-size UPDATEs). Closes all file handles before returning so Windows
+        temp/snapshot cleanup is never blocked.
+        """
+        import hashlib
+        h = hashlib.sha256()
+        for path, read_tail in ((self.db_path, False), (f"{self.db_path}-wal", True)):
+            try:
+                st = os.stat(path)
+                h.update(f"{path}:{st.st_size}:{st.st_mtime_ns}|".encode("utf-8"))
+                with open(path, "rb") as f:
+                    h.update(f.read(128))
+                    if read_tail and st.st_size > 128:
+                        f.seek(max(0, st.st_size - 4096))
+                        h.update(f.read(4096))
+            except OSError:
+                h.update(f"{path}:missing|".encode("utf-8"))
+        return h.hexdigest()
+
+    def close(self):
+        return None
+
+    def read_external_checkpoint(self, junction_id):
+        """Return signed external checkpoint dict for `junction_id`, or None if absent."""
+        if not self.checkpoint_path or not os.path.exists(self.checkpoint_path):
+            return None
+        try:
+            with open(self.checkpoint_path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if not isinstance(data, dict):
+                return {"_corrupt": True}
+            return data.get(str(junction_id))
+        except (OSError, ValueError):
+            return {"_corrupt": True}

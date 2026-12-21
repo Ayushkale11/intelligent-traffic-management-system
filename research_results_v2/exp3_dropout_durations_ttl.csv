@@ -1,0 +1,16 @@
+dropout_duration_s,dropout_window,mode_label,fallback_enabled,camera_ttl_s,avg_queue_mean,avg_queue_sd,avg_wait_mean_s,avg_wait_sd_s,ambulance_completed_n,ambulance_trip_censored_mean_s,ambulance_trip_censored_sd_s,failsafe_ticks_mean,stale_hold_ticks_mean,failsafe_latency_ticks,mmu_faults_total
+15,60-75,NO Fallback (hold last),False,,11.99,0.91,21.65,1.1,5,77.94,4.05,0.0,15.0,,0
+15,60-75,FAILSAFE_LOCAL TTL=0s,True,0.0,12.95,0.91,21.35,0.72,5,77.94,4.05,15.0,0.0,0,0
+15,60-75,FAILSAFE_LOCAL TTL=5s,True,5.0,12.76,0.99,20.78,0.9,5,77.94,4.05,10.0,5.0,5,0
+15,60-75,FAILSAFE_LOCAL TTL=15s,True,15.0,11.99,0.91,21.65,1.1,5,77.94,4.05,0.0,15.0,,0
+15,60-75,FAILSAFE_LOCAL TTL=120s (live app.py:40),True,120.0,11.99,0.91,21.65,1.1,5,77.94,4.05,0.0,15.0,,0
+30,60-90,NO Fallback (hold last),False,,12.02,0.85,21.74,1.04,5,77.94,4.05,0.0,30.0,,0
+30,60-90,FAILSAFE_LOCAL TTL=0s,True,0.0,12.68,0.86,20.78,0.82,5,77.94,4.05,30.0,0.0,0,0
+30,60-90,FAILSAFE_LOCAL TTL=5s,True,5.0,13.0,0.94,20.6,0.87,5,77.94,4.05,25.0,5.0,5,0
+30,60-90,FAILSAFE_LOCAL TTL=15s,True,15.0,12.61,1.12,20.59,0.87,5,77.94,4.05,15.0,15.0,15,0
+30,60-90,FAILSAFE_LOCAL TTL=120s (live app.py:40),True,120.0,12.02,0.85,21.74,1.04,5,77.94,4.05,0.0,30.0,,0
+60,60-120,NO Fallback (hold last),False,,12.13,0.78,21.47,1.19,5,77.94,4.05,0.0,60.0,,0
+60,60-120,FAILSAFE_LOCAL TTL=0s,True,0.0,11.98,0.97,19.47,0.7,5,77.94,4.05,60.0,0.0,0,0
+60,60-120,FAILSAFE_LOCAL TTL=5s,True,5.0,11.85,1.01,19.21,0.8,5,77.94,4.05,55.0,5.0,5,0
+60,60-120,FAILSAFE_LOCAL TTL=15s,True,15.0,12.09,0.95,19.44,0.8,5,77.94,4.05,45.0,15.0,15,0
+60,60-120,FAILSAFE_LOCAL TTL=120s (live app.py:40),True,120.0,12.13,0.78,21.47,1.19,5,77.94,4.05,0.0,60.0,,0

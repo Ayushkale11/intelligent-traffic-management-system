@@ -1,0 +1,46 @@
+{
+  "status": "PASS",
+  "mode": "synthetic_integration_test",
+  "note": "no real violation clip available \u2014 camera_demand and detector ran on real clip 85282831155147df831aa812c63e20eb.mp4 (0 real violations); crossing-to-evidence-bundle verified using a clearly labeled synthetic event.",
+  "clip_used": "TrafficVoilationMonitoring-main\\processed_videos\\85282831155147df831aa812c63e20eb.mp4",
+  "camera_demand_frames_analyzed": 10,
+  "camera_demand_queues": {
+    "N": 0,
+    "S": 1,
+    "E": 0,
+    "W": 0
+  },
+  "camera_demand_calibrated": false,
+  "controller_signal_j0": {
+    "phase_color": "GREEN",
+    "green_approaches": [
+      "S"
+    ],
+    "demand_source": "camera:85282831155147df831aa812c63e20eb.mp4"
+  },
+  "detector_frames_processed": 60,
+  "real_violations_detected": 0,
+  "signal_lookup_status": "VERIFIED",
+  "signal_lookup_state": "ALL_RED",
+  "evidence_bundle_check": {
+    "built_ok": true,
+    "verified": true,
+    "tamper_rejected": true,
+    "field_count": 20,
+    "bundle_hash": "88a330116936e32dc4a5e0faedf336bde671ec780bd57f457adf7c7a1df7bb6c"
+  },
+  "timings_ms": {
+    "stage1_camera_demand_ms": 649.06,
+    "stage2_post_camera_demand_ms": 0.89,
+    "stage3_controller_tick_ms": 19.26,
+    "stage4_detector_short_clip_ms": 4516.41,
+    "stage5_capture_time_lookup_uncached_ms": 4.03,
+    "stage6_evidence_bundle_build_verify_ms": 50.51
+  },
+  "total_pipeline_ms": 5240.16,
+  "missing_assets": {
+    "plate_validation_13_images": "NOT FOUND in workspace or git history",
+    "yolo11s_training_settings_and_weights": "NOT FOUND in workspace or git history",
+    "real_red_light_violation_clip": "NOT FOUND (short clip yielded 0 violations; full 4K clip previously yielded 0 violations in cv_eval_metrics.json)"
+  }
+}

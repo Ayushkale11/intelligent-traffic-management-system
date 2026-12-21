@@ -75,6 +75,8 @@ def _simulate_policy(
     enable_clearance=True,
     enable_spillback=True,
     camera_dropout_window=None,
+    fallback_enabled=True,
+    camera_ttl_s=0.0,
 ):
     """Run one deterministic simulation episode and return traffic, fairness, safety & ambulance metrics."""
     rng = random.Random(seed)
@@ -105,6 +107,8 @@ def _simulate_policy(
     overflow_ticks = 0
     failsafe_ticks = 0
     failsafe_latency_ticks = None
+    stale_hold_ticks = 0
+    last_known_j1_queue = None
     phase_switches = 0
     prev_greens = [set() for _ in range(num_junctions)]
     # Track last displayed non-empty green phase to detect zero-clearance conflicting switches
@@ -137,20 +141,31 @@ def _simulate_policy(
                 arr[a] = 1.0 if rng.random() < rate else 0.0
             arrivals.append(arr)
 
-        # Simulate optional camera dropout window on J1 -> triggers FAILSAFE_LOCAL
+        # Simulate optional camera dropout window on J1:
+        # - Before TTL elapses (or when fallback_enabled=False), hold last-known J1 queue counts.
+        # - Once fallback_enabled=True and (t - dropout_start) >= camera_ttl_s, activate FAILSAFE_LOCAL.
         dropout_active = bool(camera_dropout_window and camera_dropout_window[0] <= t < camera_dropout_window[1])
+        dropout_age_s = (t - camera_dropout_window[0]) if dropout_active else None
+        failsafe_active = bool(dropout_active and fallback_enabled and dropout_age_s >= float(camera_ttl_s))
 
         # Build observed queues (optionally corrupted with multiplicative count noise)
         obs_queues = []
         for ji in range(num_junctions):
             if count_noise_pct > 0.0:
                 sigma = count_noise_pct / 100.0
-                obs_queues.append({
+                q_obs = {
                     a: max(0.0, queues[ji][a] * (1.0 + noise_rng.gauss(0.0, sigma)))
                     for a in corridor_app.APPROACHES
-                })
+                }
             else:
-                obs_queues.append(queues[ji].copy())
+                q_obs = queues[ji].copy()
+            if ji == 1:
+                if not dropout_active:
+                    last_known_j1_queue = q_obs.copy()
+                elif not failsafe_active and last_known_j1_queue is not None:
+                    q_obs = last_known_j1_queue.copy()
+                    stale_hold_ticks += 1
+            obs_queues.append(q_obs)
 
         # 2. Evaluate signal decisions for all 4 junctions
         active_greens = [None] * num_junctions
@@ -180,10 +195,10 @@ def _simulate_policy(
                 if queues[1]["S"] / 20.0 >= cfg["spillback_threshold"]:
                     spillback_blocked.add("S")
 
-            if dropout_active and ji == 1:
+            if failsafe_active and ji == 1:
                 failsafe_ticks += 1
                 if failsafe_latency_ticks is None:
-                    failsafe_latency_ticks = 0
+                    failsafe_latency_ticks = t - camera_dropout_window[0]
                 overridden.add(ji)
                 res = corridor_app.step_fixed_time_controller(
                     ji, obs_queues[ji], waits[ji], 1.0, cfg, stateful=True, controllers=controllers,
@@ -325,11 +340,15 @@ def _simulate_policy(
 
             controllers[ji]["wait_s"] = waits[ji].copy()
 
-    amb_trip_s = round(amb_arrived_t - amb_start_t, 1) if amb_arrived_t is not None else None
+    amb_completed = amb_arrived_t is not None
+    amb_trip_s = round(amb_arrived_t - amb_start_t, 1) if amb_completed else None
+    amb_elapsed_limit_s = round(float(steps - amb_start_t), 1)
+    amb_trip_censored_s = amb_trip_s if amb_completed else amb_elapsed_limit_s
     jains_fairness = _jains_fairness([approach_wait_totals[a] / max(1, num_junctions * steps) for a in corridor_app.APPROACHES])
     return {
         "policy_mode": policy_mode,
         "scenario": scenario,
+        "seed": seed,
         "green_corridor": use_green_corridor,
         "avg_queue": round(total_queue_samples / max(1, sample_count), 2),
         "avg_wait_s": round(total_wait_samples / max(1, sample_count), 2),
@@ -337,7 +356,11 @@ def _simulate_policy(
         "max_wait_s": round(max_wait_s, 1),
         "jains_fairness": round(jains_fairness, 4),
         "throughput": round(throughput, 1),
+        "amb_completed": amb_completed,
         "ambulance_trip_s": amb_trip_s,
+        "ambulance_trip_censored_s": amb_trip_censored_s,
+        "amb_horizon_steps": steps,
+        "amb_elapsed_limit_s": amb_elapsed_limit_s,
         "ambulance_delay_s": round(amb_delay_s, 1),
         "phase_switches": phase_switches,
         "unsafe_direct_switches": unsafe_direct_switches,
@@ -345,6 +368,7 @@ def _simulate_policy(
         "mmu_faults": mmu_faults,
         "spillback_holds": spillback_holds,
         "failsafe_ticks": failsafe_ticks,
+        "stale_hold_ticks": stale_hold_ticks,
         "failsafe_latency_ticks": failsafe_latency_ticks,
     }
 
@@ -361,6 +385,8 @@ def run_policy_benchmark(steps=180, seed=42):
         ("Fair Density (4-Phase)", "density_fair", False),
         ("PPO v2 (Single-Junction)" if ppo_available else "PPO v2 (Fallback->Density)", "ppo", False),
         ("PPO v3 (Multi-Junction)" if ppo_v3_available else "PPO v3 (Fallback->Density)", "ppo_v3", False),
+        ("Fixed-Time + Green Corridor", "fixed_time", True),
+        ("Actuated + Green Corridor", "actuated", True),
         ("Fair Density + Green Corridor", "density_fair", True),
         ("Max-Pressure + Green Corridor", "max_pressure", True),
         ("PPO v2 + Green Corridor" if ppo_available else "PPO v2 Fallback + Green Corridor", "ppo", True),
@@ -397,6 +423,8 @@ def run_multiseed_benchmark(seeds=(11, 22, 33, 44, 55), scenarios=("low", "rush_
         ("density_fair", False),
         ("ppo", False),
         ("ppo_v3", False),
+        ("fixed_time", True),
+        ("actuated", True),
         ("density_fair", True),
         ("max_pressure", True),
         ("ppo_v3", True),
@@ -417,6 +445,8 @@ def run_multiseed_benchmark(seeds=(11, 22, 33, 44, 55), scenarios=("low", "rush_
             fair_m, fair_s = _mean_std([r["jains_fairness"] for r in ep_results])
             tp_m, tp_s = _mean_std([r["throughput"] for r in ep_results])
             trip_m, trip_s = _mean_std([r["ambulance_trip_s"] for r in ep_results])
+            trip_cens_m, trip_cens_s = _mean_std([r["ambulance_trip_censored_s"] for r in ep_results])
+            completed_n = sum(1 for r in ep_results if r["amb_completed"])
             summary.append({
                 "scenario": scenario,
                 "policy_mode": mode,
@@ -428,7 +458,12 @@ def run_multiseed_benchmark(seeds=(11, 22, 33, 44, 55), scenarios=("low", "rush_
                 "max_wait_mean_s": max_w_m, "max_wait_std_s": max_w_s,
                 "jains_fairness_mean": fair_m, "jains_fairness_std": fair_s,
                 "throughput_mean": tp_m, "throughput_std": tp_s,
+                "ambulance_completed_n": completed_n,
+                "ambulance_total_n": len(ep_results),
                 "ambulance_trip_mean_s": trip_m, "ambulance_trip_std_s": trip_s,
+                "ambulance_trip_censored_mean_s": trip_cens_m,
+                "ambulance_trip_censored_std_s": trip_cens_s,
+                "amb_horizon_steps": steps,
                 "total_mmu_faults": sum(r["mmu_faults"] for r in ep_results),
                 "total_spillback_holds": sum(r["spillback_holds"] for r in ep_results),
             })

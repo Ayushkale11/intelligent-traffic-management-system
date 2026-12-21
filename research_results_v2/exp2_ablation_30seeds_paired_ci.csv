@@ -1,0 +1,16 @@
+variant,comparison,metric,variant_mean,full_stack_mean,n,diff_mean,diff_sd,ci95_low,ci95_high,significant_95,t_crit_95
+No Post-Corridor Recovery,variant_minus_FullSafetyStack,unsafe_direct_switches,0.0,0.0,30,0.0,0.0,0.0,0.0,False,2.0452296421
+No Post-Corridor Recovery,variant_minus_FullSafetyStack,overflow_ticks,5.3333,5.3,30,0.0333,0.1826,-0.0348,0.1015,False,2.0452296421
+No Post-Corridor Recovery,variant_minus_FullSafetyStack,avg_wait_s,20.6993,20.5747,30,0.1247,0.2529,0.0302,0.2191,True,2.0452296421
+No Post-Corridor Recovery,variant_minus_FullSafetyStack,p95_wait_s,59.7,59.3667,30,0.3333,1.0283,-0.0507,0.7173,False,2.0452296421
+No Post-Corridor Recovery,variant_minus_FullSafetyStack,ambulance_trip_censored_s,75.1067,75.1067,30,0.0,0.0,0.0,0.0,False,2.0452296421
+No Spillback Gating,variant_minus_FullSafetyStack,unsafe_direct_switches,0.0,0.0,30,0.0,0.0,0.0,0.0,False,2.0452296421
+No Spillback Gating,variant_minus_FullSafetyStack,overflow_ticks,5.2667,5.3,30,-0.0333,1.7117,-0.6725,0.6058,False,2.0452296421
+No Spillback Gating,variant_minus_FullSafetyStack,avg_wait_s,20.2743,20.5747,30,-0.3003,0.383,-0.4433,-0.1573,True,2.0452296421
+No Spillback Gating,variant_minus_FullSafetyStack,p95_wait_s,57.9333,59.3667,30,-1.4333,1.8511,-2.1245,-0.7421,True,2.0452296421
+No Spillback Gating,variant_minus_FullSafetyStack,ambulance_trip_censored_s,75.1067,75.1067,30,0.0,0.0,0.0,0.0,False,2.0452296421
+No Clearance Interlock (Unsafe),variant_minus_FullSafetyStack,unsafe_direct_switches,91.0,0.0,30,91.0,4.6163,89.2762,92.7238,True,2.0452296421
+No Clearance Interlock (Unsafe),variant_minus_FullSafetyStack,overflow_ticks,3.6667,5.3,30,-1.6333,6.0371,-3.8876,0.621,False,2.0452296421
+No Clearance Interlock (Unsafe),variant_minus_FullSafetyStack,avg_wait_s,9.071,20.5747,30,-11.5037,0.8633,-11.826,-11.1813,True,2.0452296421
+No Clearance Interlock (Unsafe),variant_minus_FullSafetyStack,p95_wait_s,33.3667,59.3667,30,-26.0,3.7417,-27.3972,-24.6028,True,2.0452296421
+No Clearance Interlock (Unsafe),variant_minus_FullSafetyStack,ambulance_trip_censored_s,71.42,75.1067,30,-3.6867,2.1227,-4.4793,-2.894,True,2.0452296421

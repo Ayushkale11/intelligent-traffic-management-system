@@ -1,0 +1,13 @@
+scenario,policy_mode,green_corridor,steps,n_seeds,completed_n,total_n,trip_mean_s,trip_sd_s,trip_mean_5seeds_s,trip_sd_5seeds_s,completed_5seeds_n,avg_wait_mean_s,avg_wait_sd_s,p95_wait_mean_s,p95_wait_sd_s,jains_fairness_mean,jains_fairness_sd
+rush_hour,fixed_time,False,400,30,30,30,151.817,0.776,151.567,0.473,3,6.876,0.124,22.0,0.0,0.9993,0.0007
+rush_hour,fixed_time,True,400,30,30,30,72.507,0.907,71.933,0.416,3,7.33,0.111,23.0,0.0,0.9919,0.0022
+rush_hour,actuated,False,400,30,30,30,116.407,11.243,119.833,8.52,3,5.444,0.132,16.367,0.49,0.9989,0.0008
+rush_hour,actuated,True,400,30,30,30,71.547,0.347,71.4,0.0,3,6.202,0.172,18.933,0.785,0.9945,0.003
+rush_hour,max_pressure,False,400,30,30,30,99.337,17.529,96.7,22.298,3,5.343,0.118,15.5,0.509,0.9983,0.0012
+rush_hour,max_pressure,True,400,30,30,30,71.68,0.497,71.567,0.289,3,6.043,0.117,17.433,0.626,0.9874,0.0056
+incident_blockage,fixed_time,False,400,30,30,30,151.28,0.318,151.2,0.3,3,6.64,0.126,21.967,0.183,0.9992,0.0006
+incident_blockage,fixed_time,True,400,30,30,30,71.787,0.423,71.467,0.115,3,7.049,0.122,22.567,0.504,0.992,0.0037
+incident_blockage,actuated,False,400,30,30,30,115.653,16.097,116.567,29.417,3,5.043,0.104,15.233,0.43,0.9984,0.001
+incident_blockage,actuated,True,400,30,30,30,71.427,0.101,71.4,0.0,3,5.676,0.157,17.167,0.791,0.9939,0.0035
+incident_blockage,max_pressure,False,400,30,30,30,93.357,15.522,89.2,13.093,3,5.036,0.108,15.0,0.0,0.9983,0.0012
+incident_blockage,max_pressure,True,400,30,30,30,71.42,0.081,71.4,0.0,3,5.765,0.137,16.367,0.669,0.9902,0.0046

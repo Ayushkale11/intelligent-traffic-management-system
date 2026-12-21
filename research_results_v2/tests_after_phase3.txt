@@ -1,0 +1,186 @@
+﻿================================================================
+SUITE: Python Integration Tests
+================================================================
+python : [app] WARNING: Using dev default DRIVER_PASSWORD. Set DRIVER_PASSWORD env var for production.
+At line:14 char:66
++ ... ocation "E:\EDI TY"; python -m unittest -v test_traffic_integration }
++                          ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: ([app] WARNING: ...for production.:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+[app] WARNING: Using dev fallback SIGNAL_AUDIT_SECRET. Set a persistent 64-hex SIGNAL_AUDIT_SECRET for production.
+test_actuated_max_pressure_and_fairness_benchmark 
+(test_traffic_integration.CorridorTests.test_actuated_max_pressure_and_fairness_benchmark) ... [app] PPO model 
+unavailable at E:\EDI TY\Green Corridor\Vichaar2\backend\models\ppo_v2.zip (No module named 'stable_baselines3'); 
+falling back when requested.
+[app] PPO model unavailable at E:\EDI TY\Green Corridor\Vichaar2\backend\models\ppo_v3.zip (No module named 
+'stable_baselines3'); falling back when requested.
+ok
+test_camera_demand_roi_and_disconnect_validation 
+(test_traffic_integration.CorridorTests.test_camera_demand_roi_and_disconnect_validation) ... ok
+test_capture_time_signal_snapshot_rules 
+(test_traffic_integration.CorridorTests.test_capture_time_signal_snapshot_rules) ... ok
+test_driver_auth_and_dispatch_tokens (test_traffic_integration.CorridorTests.test_driver_auth_and_dispatch_tokens) ... 
+ok
+test_emergency_priority (test_traffic_integration.CorridorTests.test_emergency_priority) ... ok
+test_emergency_spillback_and_recovery_priority 
+(test_traffic_integration.CorridorTests.test_emergency_spillback_and_recovery_priority) ... ok
+test_expired_camera_skips_ppo_update (test_traffic_integration.CorridorTests.test_expired_camera_skips_ppo_update) ... 
+ok
+test_failsafe_recovery_and_spillback (test_traffic_integration.CorridorTests.test_failsafe_recovery_and_spillback) ... 
+ok
+test_feed_and_signal (test_traffic_integration.CorridorTests.test_feed_and_signal) ... ok
+test_historical_audit_edge_cases_and_rotation 
+(test_traffic_integration.CorridorTests.test_historical_audit_edge_cases_and_rotation) ... ok
+test_mmu_conflict_monitor_forces_all_red 
+(test_traffic_integration.CorridorTests.test_mmu_conflict_monitor_forces_all_red) ... ok
+test_multi_ambulance_conflict_resolution 
+(test_traffic_integration.CorridorTests.test_multi_ambulance_conflict_resolution) ... ok
+test_pause_expiry_and_invalid_data (test_traffic_integration.CorridorTests.test_pause_expiry_and_invalid_data) ... ok
+test_policy_modes_and_benchmark (test_traffic_integration.CorridorTests.test_policy_modes_and_benchmark) ... ok
+test_ppo_observation_and_slot_mapping (test_traffic_integration.CorridorTests.test_ppo_observation_and_slot_mapping) 
+... ok
+test_reservation_survives_eta_change_then_releases 
+(test_traffic_integration.CorridorTests.test_reservation_survives_eta_change_then_releases) ... ok
+test_route_cache_and_linear_fallback (test_traffic_integration.CorridorTests.test_route_cache_and_linear_fallback) ... 
+[app] Routing server unavailable (offline); checking cache/fallback.
+[app] Routing server unavailable (offline); checking cache/fallback.
+ok
+test_shadow_controller_is_independent (test_traffic_integration.CorridorTests.test_shadow_controller_is_independent) 
+... ok
+test_signal_audit_chain_and_skew_lookup 
+(test_traffic_integration.CorridorTests.test_signal_audit_chain_and_skew_lookup) ... ok
+test_signal_lookup_rejects_timestamp_before_retained_history 
+(test_traffic_integration.CorridorTests.test_signal_lookup_rejects_timestamp_before_retained_history) ... ok
+test_single_dispatch_and_invalid_inputs 
+(test_traffic_integration.CorridorTests.test_single_dispatch_and_invalid_inputs) ... ok
+test_switch_keeps_clearance_and_green_clock 
+(test_traffic_integration.CorridorTests.test_switch_keeps_clearance_and_green_clock) ... ok
+test_direction_dedup_and_unreadable_plate 
+(test_traffic_integration.CrossingTests.test_direction_dedup_and_unreadable_plate) ... ok
+test_distinct_offenses (test_traffic_integration.CrossingTests.test_distinct_offenses) ... ok
+test_no_crossing_across_phase_change (test_traffic_integration.CrossingTests.test_no_crossing_across_phase_change) ... 
+ok
+test_append_only_trigger_blocks_update 
+(test_traffic_integration.PersistentSignalAuditTests.test_append_only_trigger_blocks_update) ... ok
+test_concurrent_appends_preserve_unique_seq_and_chain 
+(test_traffic_integration.PersistentSignalAuditTests.test_concurrent_appends_preserve_unique_seq_and_chain) ... ok
+test_corrupted_db_fails_closed_without_resetting 
+(test_traffic_integration.PersistentSignalAuditTests.test_corrupted_db_fails_closed_without_resetting) ... [app] 
+ERROR: Persistent signal audit store failed integrity check: SQLite error: file is not a database
+ok
+test_restart_persistence_and_historical_lookup 
+(test_traffic_integration.PersistentSignalAuditTests.test_restart_persistence_and_historical_lookup) ... ok
+test_sqlite_log_rotation_preserves_anchor_and_continuity 
+(test_traffic_integration.PersistentSignalAuditTests.test_sqlite_log_rotation_preserves_anchor_and_continuity) ... ok
+test_sqlite_missing_entry_and_tampered_hmac_fail_closed 
+(test_traffic_integration.PersistentSignalAuditTests.test_sqlite_missing_entry_and_tampered_hmac_fail_closed) ... ok
+test_meta_next_seq_tampering_detected 
+(test_traffic_integration.TestAuditSecurityPhase3.test_meta_next_seq_tampering_detected) ... ok
+test_replayed_dispatch_token_after_logout_rejected 
+(test_traffic_integration.TestAuditSecurityPhase3.test_replayed_dispatch_token_after_logout_rejected) ... ok
+test_replayed_emergency_request_within_token_ttl_observed_behavior 
+(test_traffic_integration.TestAuditSecurityPhase3.test_replayed_emergency_request_within_token_ttl_observed_behavior)
+Records actual server behavior when an identical signed emergency request ... ok
+test_rollback_undetected_without_checkpoint_and_detected_with_checkpoint (test_traffic_integration.TestAuditSecurityPha
+se3.test_rollback_undetected_without_checkpoint_and_detected_with_checkpoint) ... ok
+test_tail_truncation_detected (test_traffic_integration.TestAuditSecurityPhase3.test_tail_truncation_detected) ... ok
+
+----------------------------------------------------------------------
+Ran 36 tests in 7.453s
+
+OK
+[detector] Loaded multi-model pipeline: ['vehicle', 'helmet', 'plate']
+
+EXIT_CODE: 0
+
+================================================================
+SUITE: Node Evidence Bundle Tests
+================================================================
+TAP version 13
+# Subtest: evidence signatures verify with the same persistent key
+ok 1 - evidence signatures verify with the same persistent key
+  ---
+  duration_ms: 14.3395
+  type: 'test'
+  ...
+# Subtest: module refuses to start without a persistent signing key
+ok 2 - module refuses to start without a persistent signing key
+  ---
+  duration_ms: 108.0825
+  type: 'test'
+  ...
+# Subtest: tampered evidence bundle is rejected
+ok 3 - tampered evidence bundle is rejected
+  ---
+  duration_ms: 0.9993
+  type: 'test'
+  ...
+# Subtest: module refuses invalid key format
+ok 4 - module refuses invalid key format
+  ---
+  duration_ms: 329.8309
+  type: 'test'
+  ...
+# Subtest: signatures survive restart with same key and fail with different key
+ok 5 - signatures survive restart with same key and fail with different key
+  ---
+  duration_ms: 406.4833
+  type: 'test'
+  ...
+# Subtest: malformed and invalid-signature bundles are rejected cleanly
+ok 6 - malformed and invalid-signature bundles are rejected cleanly
+  ---
+  duration_ms: 2.2894
+  type: 'test'
+  ...
+1..6
+# tests 6
+# suites 0
+# pass 6
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 1044.1447
+
+EXIT_CODE: 0
+
+================================================================
+SUITE: Node HTTP Security Test
+================================================================
+Connected to MongoDB (mongodb://127.0.0.1:27017/edi_test_83eb89c8955f4e5285354ef46568fde8)
+Session, operator and evidence HTTP checks passed
+
+EXIT_CODE: 0
+
+================================================================
+SUITE: Dashboard Vitest Tests
+================================================================
+
+> penalty-system-dashboard@1.0.0 test
+> vitest run --run
+
+
+[1m[30m[46m RUN [49m[39m[22m [36mv5.1.2 [39m[90mE:/EDI TY/TrafficVoilationMonitoring-main/dashboard[39m
+
+ [32m✓[39m src/main.test.jsx [2m([22m[2m8 tests[22m[2m)[22m[33m 8608[2mms[22m[39m
+   [32m✓[39m admin dashboard [2m(8)[22m
+     [33m[2m✓[22m[39m rejects invalid login without entering demo mode[33m 1098[2mms[22m[39m
+     [33m[2m✓[22m[39m logs in and loads real API-backed statistics[33m 792[2mms[22m[39m
+     [33m[2m✓[22m[39m searches the API-backed violation list by registration[33m 1146[2mms[22m[39m
+     [33m[2m✓[22m[39m opens evidence and records an explicit approval decision[33m 2115[2mms[22m[39m
+     [33m[2m✓[22m[39m logs out and returns to the administrator login form[33m 816[2mms[22m[39m
+     [33m[2m✓[22m[39m displays auto-generated fines on the admin dashboard[33m 767[2mms[22m[39m
+     [33m[2m✓[22m[39m keeps approval disabled until registration, association, signal, and evidence are confirmed[33m 973[2mms[22m[39m
+     [33m[2m✓[22m[39m filters by evidence issue and displays new overview metrics[33m 898[2mms[22m[39m
+
+[2m Test Files [22m [1m[32m1 passed[39m[22m[90m (1)[39m
+[2m      Tests [22m [1m[32m8 passed[39m[22m[90m (8)[39m
+[2m   Start at [22m 21:43:54
+[2m   Duration [22m 11.08s[2m (tests 80%, environment 15%, import 5%)[22m
+
+
+EXIT_CODE: 0
+
+
