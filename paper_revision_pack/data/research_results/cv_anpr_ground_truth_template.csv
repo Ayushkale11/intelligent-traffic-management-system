@@ -1,5 +1,0 @@
-sample_id,video_file,frame,approach,gt_vehicle_count,pred_vehicle_count,gt_violation,pred_violation,gt_plate,pred_plate,pred_confidence
-1,traffic (1).mp4,10,N,,0,,0,,,
-2,traffic (1).mp4,10,S,,2,,0,,,
-3,traffic (1).mp4,10,E,,0,,0,,,
-4,traffic (1).mp4,10,W,,0,,0,,,
