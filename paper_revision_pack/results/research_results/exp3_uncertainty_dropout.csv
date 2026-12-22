@@ -1,9 +1,0 @@
-dropout,count_noise_pct,avg_queue_mean,avg_queue_std,avg_wait_mean_s,avg_wait_std_s,ambulance_trip_mean_s,ambulance_trip_std_s,failsafe_ticks_avg,failsafe_latency_ticks,mmu_faults_total
-No Dropout,0.0,11.98,0.91,21.64,1.11,77.94,4.05,0.0,0,0
-No Dropout,10.0,11.92,0.91,21.61,0.83,76.76,3.36,0.0,0,0
-No Dropout,25.0,11.88,0.97,21.88,0.95,75.8,3.07,0.0,0,0
-No Dropout,50.0,12.95,0.76,20.71,0.92,78.98,4.84,0.0,0,0
-J1 Dropout 15s (t=60..75),0.0,12.95,0.91,21.35,0.72,77.94,4.05,15.0,0,0
-J1 Dropout 15s (t=60..75),10.0,12.86,0.9,21.4,0.74,76.76,3.36,15.0,0,0
-J1 Dropout 15s (t=60..75),25.0,12.8,0.94,21.44,1.0,75.8,3.07,15.0,0,0
-J1 Dropout 15s (t=60..75),50.0,13.76,0.54,20.45,1.13,78.98,4.84,15.0,0,0

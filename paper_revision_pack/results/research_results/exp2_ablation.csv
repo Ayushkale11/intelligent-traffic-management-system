@@ -1,5 +1,0 @@
-variant,enable_recovery,enable_clearance,enable_spillback,avg_wait_mean_s,avg_wait_std_s,p95_wait_mean_s,p95_wait_std_s,max_wait_mean_s,max_wait_std_s,jains_fairness_mean,jains_fairness_std,ambulance_trip_mean_s,ambulance_trip_std_s,phase_switches_mean,unsafe_direct_switches_total,overflow_ticks_total,spillback_holds_total,mmu_faults_total
-Full Safety Stack,True,True,True,20.37,0.55,58.4,2.3,97.8,6.22,0.99,0.0,74.38,2.04,38.6,0,13,21,0
-No Post-Corridor Recovery,False,True,True,20.6,0.65,59.0,2.55,97.8,6.22,0.99,0.0,74.38,2.04,38.4,0,13,21,0
-No Spillback Gating,True,True,False,20.01,0.45,56.8,2.17,97.8,6.22,0.99,0.0,74.38,2.04,39.6,0,20,0,0
-No Clearance Interlock (Unsafe),True,False,True,8.93,0.82,32.6,4.51,70.8,10.28,0.99,0.01,71.4,0.0,91.8,450,17,11,0

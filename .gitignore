@@ -32,6 +32,8 @@ Green Corridor/Vichaar2/backend/data/
 TrafficVoilationMonitoring-main/processed_videos/
 TrafficVoilationMonitoring-main/input/
 TrafficVoilationMonitoring-main/dashboard.zip
+paper/main.html
+*_diff.txt
 *.log
 .DS_Store
 Thumbs.db

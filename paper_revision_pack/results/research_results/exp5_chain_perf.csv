@@ -1,4 +1,0 @@
-entries,append_total_ms,append_per_entry_us,verify_total_ms,chain_valid
-100,1.81,18.1,1.87,True
-1000,19.52,19.5,19.52,True
-5000,103.08,20.6,98.66,True
